@@ -420,7 +420,9 @@ func (s *Service) rebuildCharacters(id string) (*Project, error) {
 		Characters []Character `json:"characters"`
 		Warning    string      `json:"warning"`
 	}
-	err = s.engine.request("references", map[string]any{"projectDir": dir, "lines": p.Lines}, &result, s.report)
+	err = s.engine.request("references", map[string]any{
+		"projectDir": dir, "lines": p.Lines, "separator": s.Settings().SeparatorModel,
+	}, &result, s.report)
 	if err != nil {
 		return nil, err
 	}

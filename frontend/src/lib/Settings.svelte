@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Which of the downloaded models turn speech into text and tell characters apart.
+  // Which of the downloaded models turn speech into text, tell characters apart
+  // and split voices that speak at once.
   import { onMount } from "svelte";
   import type { Settings } from "../../bindings/voicecast/internal/studio";
   import Icon from "./Icon.svelte";
@@ -128,6 +129,11 @@
               </select>
             {/if}
           </div>
+        </section>
+
+        <section>
+          <h2 class="row"><Icon name="arrows-left-right" />Aynı anda konuşanları ayırma modeli</h2>
+          <ModelList name="separator" models={of("separator")} bind:value={settings.separatorModel} />
         </section>
 
         <section>

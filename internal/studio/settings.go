@@ -23,6 +23,9 @@ type Settings struct {
 	MinSeconds     float64 `json:"minSeconds"`
 	Speakers       int     `json:"speakers"` // 0: detect
 
+	// Splitting people who speak at the same time.
+	SeparatorModel string `json:"separatorModel"`
+
 	// Extra folders searched for models.
 	ModelFolders []string `json:"modelFolders"`
 }
@@ -35,6 +38,7 @@ func defaultSettings() Settings {
 		EmbeddingModel:  "pyannote/embedding",
 		Threshold:       0.8,
 		MinSeconds:      0.4,
+		SeparatorModel:  "alibabasglab/MossFormer2_SS_16K",
 		ModelFolders:    []string{},
 	}
 }
@@ -60,6 +64,9 @@ func (s Settings) clean() Settings {
 	if s.EmbeddingModel = strings.TrimSpace(s.EmbeddingModel); s.EmbeddingModel == "" {
 		s.EmbeddingModel = d.EmbeddingModel
 	}
+	if s.SeparatorModel = strings.TrimSpace(s.SeparatorModel); s.SeparatorModel == "" {
+		s.SeparatorModel = d.SeparatorModel
+	}
 	if s.ModelFolders == nil {
 		s.ModelFolders = []string{}
 	}
@@ -77,6 +84,7 @@ func (s Settings) diarize() map[string]any {
 	return map[string]any{
 		"pipeline": s.Pipeline, "embeddingModel": s.EmbeddingModel,
 		"threshold": s.Threshold, "minSeconds": s.MinSeconds,
+		"separatorModel": s.SeparatorModel,
 	}
 }
 

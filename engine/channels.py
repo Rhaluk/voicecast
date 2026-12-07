@@ -5,6 +5,7 @@ lines. Where two characters speak at once, a speech separation network splits
 the mix and each side goes to the channel whose voice it resembles.
 """
 
+import hashlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -62,17 +63,25 @@ def clean_spans(lines, character_id, regions):
 # --- separation ------------------------------------------------------------
 
 
-def load_separator():
-    """MossFormer2 two speaker separation (Apache 2.0, from ClearerVoice-Studio)."""
+def model_folder(name):
+    """A folder chosen from disk, or a Hugging Face model, downloaded if missing."""
+    if Path(name).is_dir():
+        return Path(name)
     from huggingface_hub import snapshot_download
 
-    wanted = {"repo_id": SEPARATOR, "allow_patterns": ["last_best_checkpoint*"]}
+    wanted = {"repo_id": name, "allow_patterns": ["last_best_checkpoint*"]}
     try:
         folder = Path(snapshot_download(**wanted, local_files_only=True))
-        if not (folder / "last_best_checkpoint.pt").exists():
-            raise FileNotFoundError
+        if (folder / "last_best_checkpoint.pt").exists():
+            return folder
     except Exception:
-        folder = Path(snapshot_download(**wanted))
+        pass
+    return Path(snapshot_download(**wanted))
+
+
+def load_separator(name=SEPARATOR):
+    """MossFormer2 two speaker separation (Apache 2.0, from ClearerVoice-Studio)."""
+    folder = model_folder(name)
 
     # Only the network's own files are imported: the clearvoice package would
     # otherwise pull in its video and enhancement tools and an older numpy.
@@ -125,11 +134,11 @@ def blend(channel, piece, at):
     channel[at : at + len(piece)] = channel[at : at + len(piece)] * (1 - weight) + piece[:, None] * weight
 
 
-def build_channels(project_dir, lines, wave16, embed, network, progress):
+def build_channels(project_dir, lines, wave16, embed, network, progress, model=SEPARATOR):
     """Write tracks/<character>.flac for everyone.
 
     wave16 is the vocal track at 16 kHz, embed returns a unit voice print and
-    network returns the separator. Returns the channels as arrays, their sample
+    network returns the separator named model. Returns the channels as arrays, their sample
     rate and a warning for the user (empty when all went well).
     """
     # Channels stay stereo, so they are as loud in a mix as the vocal track.
@@ -174,10 +183,11 @@ def build_channels(project_dir, lines, wave16, embed, network, progress):
             known[character_id] = embed(torch.cat([wave16[int(a * RATE) : int(b * RATE)] for a, b in spans]))
 
     total = len(wave16) / RATE
+    tag = hashlib.sha1(model.encode()).hexdigest()[:8]  # another model, other voices
     for index, (start, end, who) in enumerate(pairs):
         progress("Aynı anda konuşulan yerler ayrılıyor", (index + 0.2) / len(pairs))
         a, b = max(0.0, start - CONTEXT), min(total, end + CONTEXT)
-        stored = cache_dir / f"{int(a * 1000)}-{int(b * 1000)}.npy"
+        stored = cache_dir / f"{tag}-{int(a * 1000)}-{int(b * 1000)}.npy"
         try:
             if stored.exists():
                 voices = np.load(stored)

@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"archive/zip"
 	"bytes"
 	"cmp"
 	"net/http"
@@ -51,12 +52,22 @@ func TestModelsFoundByTheirFiles(t *testing.T) {
 	write("translator/config.json", `{}`)
 	write("splitter/config.yaml", "pipeline:\n  name: pyannote.audio.pipelines.SpeakerDiarization\n")
 	write("broken/pytorch_model.bin", "not a zip")
+	checkpoint := func(path, names string) {
+		var data bytes.Buffer
+		archive := zip.NewWriter(&data)
+		file, _ := archive.Create("model/data.pkl")
+		file.Write([]byte(names))
+		archive.Close()
+		write(path, data.String())
+	}
+	checkpoint("voices/last_best_checkpoint.pt", "enc.conv1d.weight mask_net.mdl.intra_mdl.mossformerM")
+	checkpoint("denoiser/last_best_checkpoint.pt", "mossformer.conv1d.weight") // another network
 
 	got := map[string]string{}
 	for _, m := range folderModels(root) {
 		got[m.Name] = m.Kind
 	}
-	want := map[string]string{"speech": kindTranscribe, "splitter": kindPipeline}
+	want := map[string]string{"speech": kindTranscribe, "splitter": kindPipeline, "voices": kindSeparator}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}

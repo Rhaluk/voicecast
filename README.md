@@ -9,7 +9,7 @@ Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails
 - Her karaktere ayrı bir ses kanalı çıkarır. Aynı anda konuşulan yerleri (iki replik aynı aralıkta, farklı karakterler) MossFormer2 ile bölüp kanallara dağıtır; bir repliği dublajlamak ötekinin sesini silmez. Sesler yanlış karakterlere giderse repliğin altındaki "Sesleri değiştir" ile düzeltilir. Çakışmalar kendiliğinden bulunmaz: ikinci repliği siz eklersiniz. Eski veya gürültülü kayıtlarda ayırma kusurlu olabilir, sesler birbirine sızabilir. Model ilk kullanımda indirilir (670 MB).
 - Hatalı yerleri elle düzeltmenizi sağlar: replik aralığı, karakteri ve metni değiştirilir, yeni replik eklenir veya silinir. Silinen repliğin kayıtları "Ses testi" bölümünde kalır.
 - Tek bir karakteri videoyla senkron dinletir.
-- Transkript ve karakter ayırma modellerini, parametreleriyle birlikte Ayarlar ekranından değiştirmenizi sağlar.
+- Transkript, karakter ayırma ve aynı anda konuşanları ayırma modellerini, parametreleriyle birlikte Ayarlar ekranından değiştirmenizi sağlar.
 - Kaydınızın hangi karaktere ne kadar benzediğini ölçer.
 - Kaydınızı seçtiğiniz karakterin sesine dönüştürür ve repliğin üstüne yerleştirir.
 - Canlı dalga formu ve seviye uyarısıyla kayıt alır ya da dosyadan ses ekler; orijinali, kaydınızı ve sonucu ayrı ayrı dinletir.
@@ -58,7 +58,7 @@ Model dosyalarının kendi lisansları vardır; ticari kullanımdan önce kontro
 
 - İlk analiz ve ilk dönüştürme sırasında modeller indirilir.
 - Ayarlar ekranı yalnız diskteki modelleri listeler: `models/`, Hugging Face önbelleği ve eklediğiniz klasörler. Yeni model için `.venv/bin/hf download <ad>`.
-- Metin çıkarma için faster-whisper, karakter ayırma için pyannote ses izi ya da diarization modeli gerekir.
+- Metin çıkarma için faster-whisper, karakter ayırma için pyannote ses izi ya da diarization modeli gerekir. Aynı anda konuşanları ayırmak için MossFormer2 iki konuşmacı modeli (`last_best_checkpoint.pt`) kullanılır.
 - Ayarlar `~/Library/Application Support/voicecast/settings.json` dosyasında tutulur.
 - Çok kısa replikler yanlış karaktere gidebilir. Replik listesinden karakteri değiştirebilir veya iki karakteri birleştirebilirsiniz.
 - Kayıt alırken kulaklık takın, yoksa fon sesi mikrofona girer.

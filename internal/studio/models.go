@@ -17,6 +17,7 @@ const (
 	kindTranscribe = "transcribe" // faster-whisper (CTranslate2)
 	kindVoiceprint = "voiceprint" // pyannote speaker embedding
 	kindPipeline   = "pipeline"   // pyannote speaker diarization
+	kindSeparator  = "separator"  // MossFormer2, splits voices speaking at once
 )
 
 // LocalModel is a model found on this computer.
@@ -45,15 +46,18 @@ func modelKind(dir string) string {
 			return kindTranscribe
 		}
 	}
-	if isVoiceprint(filepath.Join(dir, "pytorch_model.bin")) {
+	if checkpointMentions(filepath.Join(dir, "pytorch_model.bin"), "pyannote.audio.models.embedding") {
 		return kindVoiceprint
+	}
+	if checkpointMentions(filepath.Join(dir, "last_best_checkpoint.pt"), "enc.conv1d.weight", "mask_net.mdl.intra_mdl.mossformerM") {
+		return kindSeparator
 	}
 	return ""
 }
 
-// isVoiceprint looks for the embedding class name inside a PyTorch checkpoint,
-// which is a zip file, without unpickling it.
-func isVoiceprint(path string) bool {
+// checkpointMentions looks for class or weight names inside a PyTorch
+// checkpoint, which is a zip file, without unpickling it.
+func checkpointMentions(path string, marks ...string) bool {
 	archive, err := zip.OpenReader(path)
 	if err != nil {
 		return false
@@ -69,7 +73,7 @@ func isVoiceprint(path string) bool {
 		}
 		defer r.Close()
 		data, err := io.ReadAll(io.LimitReader(r, 32<<20))
-		return err == nil && bytes.Contains(data, []byte("pyannote.audio.models.embedding"))
+		return err == nil && !slices.ContainsFunc(marks, func(mark string) bool { return !bytes.Contains(data, []byte(mark)) })
 	}
 	return false
 }

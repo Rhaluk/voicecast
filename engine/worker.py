@@ -49,6 +49,8 @@ DIARIZE_DEFAULTS = {
     # Shorter lines cannot found a character; they join the closest one. Keep it
     # low: in an argument most lines are short.
     "minSeconds": 0.4,
+    # Splits people who speak at the same time.
+    "separatorModel": channels.SEPARATOR,
 }
 
 VC_MODELS = {
@@ -342,7 +344,7 @@ def assign_characters(wave, lines, num_speakers, options):
 # --- character references --------------------------------------------------
 
 
-def build_references(project_dir, lines, model):
+def build_references(project_dir, lines, model, separator):
     """For each character: its own channel, a clean reference clip and a voice
     print. Returns the characters and a warning for the user."""
     wave = read_mono(project_dir / "vocals.wav")
@@ -351,8 +353,9 @@ def build_references(project_dir, lines, model):
         lines,
         wave,
         embed=lambda piece: embed(piece, model),
-        network=lambda: cached("separator", channels.load_separator),
+        network=lambda: cached(f"separator:{separator}", lambda: channels.load_separator(separator)),
         progress=lambda stage, done: progress(stage, 0.9 + 0.08 * done),
+        model=separator,
     )
     ref_dir = project_dir / "characters"
     ref_dir.mkdir(exist_ok=True)
@@ -393,7 +396,9 @@ def build_references(project_dir, lines, model):
 
 def finish_characters(project_dir, lines, method, options):
     progress("Karakter sesleri çıkarılıyor", 0.9)
-    characters, warning = build_references(project_dir, lines, options["embeddingModel"])
+    characters, warning = build_references(
+        project_dir, lines, options["embeddingModel"], options["separatorModel"]
+    )
     characters.sort(key=lambda c: int(c["id"][1:]))
     return {"method": method, "lines": lines, "characters": characters, "warning": warning}
 
@@ -437,10 +442,10 @@ def voiceprints(project_dir):
     return DEFAULT_EMBEDDING, stored  # written by an earlier version
 
 
-def cmd_references(projectDir, lines):
+def cmd_references(projectDir, lines, separator=channels.SEPARATOR):
     project_dir = Path(projectDir)
     model, _ = voiceprints(project_dir)
-    characters, warning = build_references(project_dir, lines, model)
+    characters, warning = build_references(project_dir, lines, model, separator)
     return {"characters": characters, "warning": warning}
 
 
