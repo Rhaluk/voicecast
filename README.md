@@ -1,0 +1,59 @@
+# VoiceCast
+
+Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails.io) ve Svelte 5 ile yazıldı. Ses işleme tamamen bu bilgisayarda yapılır.
+
+## Neler yapar
+
+- Videodan veya ses dosyasından arka plan sesini ayırır.
+- Karakterleri otomatik bulur, her birinin ses örneğini ve transkriptini çıkarır.
+- Kaydınızın hangi karaktere ne kadar benzediğini ölçer.
+- Kaydınızı seçtiğiniz karakterin sesine dönüştürür ve repliğin üstüne yerleştirir.
+- Kayıtları elle düzenlemenizi sağlar: kırpma, kaydırma, düzey, perde, hız, yankı, gürültü azaltma, kompresör.
+- Dublajlı videoyu, ayrılmış sesleri ve SRT/TXT transkripti dışa aktarır.
+
+## Kurulum
+
+Gerekenler: Go 1.26+, Node 20+, [Wails 3 CLI](https://v3.wails.io), [uv](https://docs.astral.sh/uv/) ve ffmpeg. macOS (Apple Silicon) üzerinde denendi.
+
+```sh
+brew install ffmpeg uv
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r engine/requirements.txt
+
+# Konuşmacı tanıma modeli
+.venv/bin/hf download pyannote/embedding --local-dir models/pyannote-embedding
+```
+
+`pyannote/embedding` erişim onayı ister: model sayfasında koşulları kabul edip `.venv/bin/hf auth login` ile giriş yapın.
+
+## Çalıştırma
+
+```sh
+wails3 dev       # geliştirme
+wails3 package   # bin/voicecast.app
+```
+
+Paketlenen uygulama Python motorunu içine almaz. `engine/`, `models/` ve `.venv/` klasörlerini uygulamanın üst klasörlerinde arar; uygulamayı başka yere taşırsanız `VOICECAST_HOME` değişkenini proje klasörüne ayarlayın.
+
+## Kullanılan açık kaynak
+
+| İş | Araç |
+| --- | --- |
+| Arka plan ayrıştırma | [Demucs](https://github.com/adefossez/demucs) (htdemucs) |
+| Transkript ve konuşma algılama | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) |
+| Ses izi ve benzerlik | [pyannote.audio](https://github.com/pyannote/pyannote-audio), `pyannote/embedding` |
+| Ses dönüştürme | [coqui-tts](https://github.com/idiap/coqui-ai-TTS): kNN-VC, OpenVoice v2, FreeVC |
+| Kesme, efekt, miks | ffmpeg |
+| İkonlar | [Phosphor](https://phosphoricons.com), [Iconify](https://iconify.design) üzerinden (`frontend/scripts/fetch-icons.sh`) |
+
+Model dosyalarının kendi lisansları vardır; ticari kullanımdan önce kontrol edin.
+
+## Bilinmesi gerekenler
+
+- İlk analiz ve ilk dönüştürme sırasında modeller indirilir.
+- Hesabınız `pyannote/speaker-diarization-community-1` modeline erişebiliyorsa karakter ayırmada o kullanılır; erişemiyorsa yerel ses izleriyle kümeleme yapılır.
+- Çok kısa replikler yanlış karaktere gidebilir. Replik listesinden karakteri değiştirebilir veya iki karakteri birleştirebilirsiniz.
+- Kayıt alırken kulaklık takın, yoksa fon sesi mikrofona girer.
+- Bir başkasının sesine dönüştürme yaparken o kişinin ve eserin hak sahibinin iznini alın.
+
+Proje verileri `~/Library/Application Support/voicecast` altında tutulur.

@@ -1,0 +1,618 @@
+package studio
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+// Progress is emitted while the engine works.
+type Progress struct {
+	Stage string  `json:"stage"`
+	Pct   float64 `json:"pct"`
+}
+
+// Status tells the window whether the tools it depends on are installed.
+type Status struct {
+	MediaBase string   `json:"mediaBase"`
+	Problems  []string `json:"problems"`
+}
+
+// Service is bound to the frontend; each exported method can be called from it.
+type Service struct {
+	store     store
+	engine    engine
+	home      string // folder that holds engine/, models/ and .venv/
+	mediaBase string
+	closeHTTP func()
+	emit      func(Progress)
+}
+
+// findHome locates the folder with the Python engine.
+func findHome() string {
+	var starts []string
+	if env := os.Getenv("VOICECAST_HOME"); env != "" {
+		starts = append(starts, env)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		starts = append(starts, cwd)
+	}
+	if exe, err := os.Executable(); err == nil {
+		starts = append(starts, filepath.Dir(exe))
+	}
+	for _, dir := range starts {
+		for {
+			if _, err := os.Stat(filepath.Join(dir, "engine", "worker.py")); err == nil {
+				return dir
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	return ""
+}
+
+// ServiceStartup runs when the application starts.
+func (s *Service) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return err
+	}
+	s.emit = func(p Progress) { application.Get().Event.Emit("progress", p) }
+	return s.init(filepath.Join(config, "voicecast"), findHome())
+}
+
+func (s *Service) init(dataDir, home string) error {
+	s.home = home
+	s.store.root = filepath.Join(dataDir, "projects")
+	if err := os.MkdirAll(s.store.root, 0o755); err != nil {
+		return err
+	}
+	python := filepath.Join(home, ".venv", "bin", "python")
+	if _, err := os.Stat(python); err != nil {
+		python = filepath.Join(home, ".venv", "Scripts", "python.exe")
+	}
+	s.engine = engine{
+		python: python,
+		script: filepath.Join(home, "engine", "worker.py"),
+		logTo:  filepath.Join(dataDir, "engine.log"),
+	}
+	var err error
+	s.mediaBase, s.closeHTTP, err = startMediaServer(s.store.root)
+	return err
+}
+
+// ServiceShutdown stops the engine and the media server.
+func (s *Service) ServiceShutdown() error {
+	s.engine.stop()
+	if s.closeHTTP != nil {
+		s.closeHTTP()
+	}
+	return nil
+}
+
+func (s *Service) report(stage string, pct float64) {
+	if s.emit != nil {
+		s.emit(Progress{Stage: stage, Pct: pct})
+	}
+}
+
+// Status reports missing dependencies.
+func (s *Service) Status() Status {
+	status := Status{MediaBase: s.mediaBase, Problems: []string{}}
+	if findTool("ffmpeg") == "" || findTool("ffprobe") == "" {
+		status.Problems = append(status.Problems, "ffmpeg bulunamadı. Terminalde: brew install ffmpeg")
+	}
+	if s.home == "" {
+		status.Problems = append(status.Problems, "Ses motoru klasörü bulunamadı. VOICECAST_HOME değişkenini proje klasörüne ayarlayın.")
+	} else if _, err := os.Stat(s.engine.python); err != nil {
+		status.Problems = append(status.Problems, "Python ortamı (.venv) yok. README'deki kurulum adımlarını çalıştırın.")
+	}
+	return status
+}
+
+// Cancel stops the running engine job.
+func (s *Service) Cancel() { s.engine.stop() }
+
+// ListProjects returns saved projects, newest first.
+func (s *Service) ListProjects() ([]Summary, error) { return s.store.list() }
+
+// OpenProject loads one project.
+func (s *Service) OpenProject(id string) (*Project, error) { return s.store.load(id) }
+
+// DeleteProject removes a project and all of its recordings.
+func (s *Service) DeleteProject(id string) error {
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
+// PickMedia shows the file dialog. It returns an empty string when cancelled.
+func (s *Service) PickMedia() (string, error) {
+	return application.Get().Dialog.OpenFile().
+		SetTitle("Video veya ses dosyası seçin").
+		AddFilter("Video ve ses", "*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.webm;*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg").
+		PromptForSingleSelection()
+}
+
+// ImportMedia copies a video or audio file into a new project.
+func (s *Service) ImportMedia(path string) (*Project, error) {
+	info, err := probe(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.HasAudio {
+		return nil, errors.New("bu dosyada ses kanalı yok")
+	}
+	p := &Project{
+		ID:        newID(),
+		Name:      strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)),
+		CreatedAt: time.Now().Format(time.RFC3339),
+		Duration:  info.Duration,
+	}
+	dir, err := s.store.dir(p.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "takes"), 0o755); err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*Project, error) {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+
+	s.report("Dosya hazırlanıyor", 0.1)
+	if err := ffmpeg("-i", path, "-vn", "-map", "0:a:0", "-ac", "2", "-ar", "44100", filepath.Join(dir, "audio.wav")); err != nil {
+		return fail(err)
+	}
+	if info.VideoCodec != "" {
+		s.report("Video hazırlanıyor", 0.4)
+		if p.Video, err = prepareVideo(path, dir, info.VideoCodec); err != nil {
+			return fail(err)
+		}
+	}
+	if err := s.store.save(p); err != nil {
+		return fail(err)
+	}
+	return p, nil
+}
+
+type analysis struct {
+	Language   string      `json:"language"`
+	Method     string      `json:"method"`
+	Lines      []Line      `json:"lines"`
+	Characters []Character `json:"characters"`
+}
+
+// Analyze separates the background, transcribes and finds the characters.
+// numSpeakers 0 means detect automatically. Existing takes are discarded.
+func (s *Service) Analyze(id string, numSpeakers int, language, model string) (*Project, error) {
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return nil, err
+	}
+	var result analysis
+	err = s.engine.request("analyze", map[string]any{
+		"projectDir": dir, "numSpeakers": numSpeakers, "language": language, "model": model,
+	}, &result, s.report)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.update(id, func(p *Project) error {
+		for i := range result.Characters {
+			c := &result.Characters[i]
+			c.Name = fmt.Sprintf("Karakter %d", i+1)
+			c.Color = characterColors[i%len(characterColors)]
+		}
+		p.Language, p.Method = result.Language, result.Method
+		p.Characters, p.Lines, p.Takes = result.Characters, result.Lines, nil
+		p.Analyzed = true
+		os.RemoveAll(filepath.Join(dir, "takes"))
+		return os.MkdirAll(filepath.Join(dir, "takes"), 0o755)
+	})
+}
+
+// RenameCharacter changes the display name of a character.
+func (s *Service) RenameCharacter(id, characterID, name string) (*Project, error) {
+	return s.store.update(id, func(p *Project) error {
+		c := p.character(characterID)
+		if c == nil {
+			return errors.New("karakter bulunamadı")
+		}
+		if name = strings.TrimSpace(name); name != "" {
+			c.Name = name
+		}
+		return nil
+	})
+}
+
+// SetLineText corrects the transcript of a line.
+func (s *Service) SetLineText(id, lineID, text string) (*Project, error) {
+	return s.store.update(id, func(p *Project) error {
+		l := p.line(lineID)
+		if l == nil {
+			return errors.New("satır bulunamadı")
+		}
+		l.Text = strings.TrimSpace(text)
+		return nil
+	})
+}
+
+// SetLineCharacter moves a line to another character. An empty characterID
+// creates a new character for it.
+func (s *Service) SetLineCharacter(id, lineID, characterID string) (*Project, error) {
+	_, err := s.store.update(id, func(p *Project) error {
+		l := p.line(lineID)
+		if l == nil {
+			return errors.New("satır bulunamadı")
+		}
+		if characterID == "" {
+			n := 1
+			for p.character("c"+strconv.Itoa(n)) != nil {
+				n++
+			}
+			characterID = "c" + strconv.Itoa(n)
+			p.Characters = append(p.Characters, Character{
+				ID: characterID, Name: fmt.Sprintf("Karakter %d", n),
+				Color: characterColors[(n-1)%len(characterColors)],
+			})
+		} else if p.character(characterID) == nil {
+			return errors.New("karakter bulunamadı")
+		}
+		l.CharacterID = characterID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.rebuildCharacters(id)
+}
+
+// MergeCharacters gives every line of one character to another.
+func (s *Service) MergeCharacters(id, fromID, intoID string) (*Project, error) {
+	_, err := s.store.update(id, func(p *Project) error {
+		if fromID == intoID || p.character(fromID) == nil || p.character(intoID) == nil {
+			return errors.New("birleştirmek için iki farklı karakter seçin")
+		}
+		for i := range p.Lines {
+			if p.Lines[i].CharacterID == fromID {
+				p.Lines[i].CharacterID = intoID
+			}
+		}
+		for i := range p.Takes {
+			if p.Takes[i].TargetID == fromID {
+				p.Takes[i].TargetID = intoID
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.rebuildCharacters(id)
+}
+
+// rebuildCharacters makes new reference clips and voice prints after lines
+// changed owner, and drops characters that have no lines left.
+func (s *Service) rebuildCharacters(id string) (*Project, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Characters []Character `json:"characters"`
+	}
+	err = s.engine.request("references", map[string]any{"projectDir": dir, "lines": p.Lines}, &result, s.report)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.update(id, func(p *Project) error {
+		var kept []Character
+		for _, c := range p.Characters {
+			i := slices.IndexFunc(result.Characters, func(r Character) bool { return r.ID == c.ID })
+			if i >= 0 {
+				c.Seconds, c.Reference = result.Characters[i].Seconds, result.Characters[i].Reference
+				kept = append(kept, c)
+			}
+		}
+		p.Characters = kept
+		return nil
+	})
+}
+
+func (s *Service) convert(dir string, p *Project, t *Take, targetID, vcEngine string) error {
+	target := p.character(targetID)
+	if target == nil {
+		return errors.New("hedef karakter bulunamadı")
+	}
+	out := "takes/" + t.ID + ".vc.wav"
+	err := s.engine.request("convert", map[string]any{
+		"source":    filepath.Join(dir, t.Raw),
+		"reference": filepath.Join(dir, target.Reference),
+		"output":    filepath.Join(dir, out),
+		"engine":    vcEngine,
+	}, nil, s.report)
+	if err != nil {
+		return err
+	}
+	t.Converted, t.TargetID, t.Engine = out, targetID, vcEngine
+	t.Edits.UseConverted = true
+	return nil
+}
+
+func lineLength(p *Project, lineID string) float64 {
+	if l := p.line(lineID); l != nil {
+		return l.End - l.Start
+	}
+	return 0
+}
+
+// SaveRecording stores a recording made in the window. lineID may be empty for
+// a free take. targetID empty means the line's character, or else the most
+// similar one. With auto the take is converted, fitted and placed on the line.
+func (s *Service) SaveRecording(id, lineID, targetID string, data []byte, auto bool, vcEngine string) (*Project, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, errors.New("kayıt boş. Mikrofon iznini kontrol edin")
+	}
+
+	t := Take{ID: newID(), LineID: lineID, Matches: []Match{}, Edits: Edits{Speed: 1, Normalize: true}}
+	upload := filepath.Join(dir, "takes", t.ID+".upload")
+	if err := os.WriteFile(upload, data, 0o644); err != nil {
+		return nil, err
+	}
+	defer os.Remove(upload)
+	t.Raw = "takes/" + t.ID + ".wav"
+	if err := ffmpeg("-i", upload, "-ac", "1", "-ar", strconv.Itoa(mixRate), filepath.Join(dir, t.Raw)); err != nil {
+		return nil, err
+	}
+
+	var bounds struct {
+		Start    float64 `json:"start"`
+		End      float64 `json:"end"`
+		Duration float64 `json:"duration"`
+	}
+	s.report("Kayıt inceleniyor", 0.1)
+	if err := s.engine.request("bounds", map[string]any{"audio": filepath.Join(dir, t.Raw)}, &bounds, nil); err != nil {
+		return nil, err
+	}
+	t.RawLength = bounds.Duration
+	t.Edits.TrimStart = max(0, bounds.Start-0.05)
+	t.Edits.TrimEnd = max(0, bounds.Duration-bounds.End-0.1)
+
+	if p.Analyzed {
+		s.report("Karakterlerle karşılaştırılıyor", 0.15)
+		var matched struct {
+			Matches []Match `json:"matches"`
+		}
+		err := s.engine.request("match", map[string]any{"projectDir": dir, "audio": filepath.Join(dir, t.Raw)}, &matched, nil)
+		if err != nil {
+			t.Warning = err.Error()
+		} else {
+			t.Matches = matched.Matches
+		}
+	}
+
+	if targetID == "" {
+		if l := p.line(lineID); l != nil {
+			targetID = l.CharacterID
+		} else if len(t.Matches) > 0 {
+			targetID = t.Matches[0].CharacterID
+		}
+	}
+	t.TargetID = targetID
+
+	if auto && targetID != "" {
+		t.Edits.FitLine = lineID != ""
+		// A failed conversion must not cost the user the recording.
+		if err := s.convert(dir, p, &t, targetID, vcEngine); err != nil {
+			t.Warning = "Ses dönüştürülemedi: " + err.Error()
+		}
+	}
+	if err := renderTake(dir, &t, lineLength(p, lineID)); err != nil {
+		return nil, err
+	}
+
+	return s.store.update(id, func(p *Project) error {
+		p.Takes = append(p.Takes, t)
+		if l := p.line(lineID); l != nil {
+			l.TakeID = t.ID
+		}
+		return nil
+	})
+}
+
+// changeTake applies a change to a copy of the take, renders it and saves.
+func (s *Service) changeTake(id, takeID string, change func(dir string, p *Project, t *Take) error) (*Project, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return nil, err
+	}
+	found := p.take(takeID)
+	if found == nil {
+		return nil, errors.New("kayıt bulunamadı")
+	}
+	t := *found
+	if err := change(dir, p, &t); err != nil {
+		return nil, err
+	}
+	t.Warning = ""
+	if err := renderTake(dir, &t, lineLength(p, t.LineID)); err != nil {
+		return nil, err
+	}
+	return s.store.update(id, func(p *Project) error {
+		current := p.take(takeID)
+		if current == nil {
+			return errors.New("kayıt silinmiş")
+		}
+		*current = t
+		return nil
+	})
+}
+
+// UpdateTake applies manual edits to a take.
+func (s *Service) UpdateTake(id, takeID string, edits Edits) (*Project, error) {
+	return s.changeTake(id, takeID, func(_ string, _ *Project, t *Take) error {
+		t.Edits = edits
+		return nil
+	})
+}
+
+// ConvertTake gives a recording the voice of a character.
+func (s *Service) ConvertTake(id, takeID, targetID, vcEngine string) (*Project, error) {
+	return s.changeTake(id, takeID, func(dir string, p *Project, t *Take) error {
+		return s.convert(dir, p, t, targetID, vcEngine)
+	})
+}
+
+// SelectTake chooses which take plays on a line. An empty takeID restores the
+// original voice.
+func (s *Service) SelectTake(id, lineID, takeID string) (*Project, error) {
+	return s.store.update(id, func(p *Project) error {
+		l := p.line(lineID)
+		if l == nil {
+			return errors.New("satır bulunamadı")
+		}
+		l.TakeID = takeID
+		return nil
+	})
+}
+
+// DeleteTake removes a recording.
+func (s *Service) DeleteTake(id, takeID string) (*Project, error) {
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.update(id, func(p *Project) error {
+		t := p.take(takeID)
+		if t == nil {
+			return nil
+		}
+		for _, name := range []string{t.Raw, t.Converted, t.Rendered} {
+			if name != "" {
+				os.Remove(filepath.Join(dir, name))
+			}
+		}
+		for i := range p.Lines {
+			if p.Lines[i].TakeID == takeID {
+				p.Lines[i].TakeID = ""
+			}
+		}
+		p.Takes = slices.DeleteFunc(p.Takes, func(t Take) bool { return t.ID == takeID })
+		return nil
+	})
+}
+
+// Preview renders the current dub and returns its file name in the project.
+func (s *Service) Preview(id string, keepOriginal bool) (string, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return "", err
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return "", err
+	}
+	return "preview.wav", mixDub(dir, p, keepOriginal, filepath.Join(dir, "preview.wav"))
+}
+
+func (s *Service) exportDub(id string, keepOriginal bool, out string) error {
+	p, err := s.store.load(id)
+	if err != nil {
+		return err
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return err
+	}
+	mix := filepath.Join(dir, "export.wav")
+	defer os.Remove(mix)
+	if err := mixDub(dir, p, keepOriginal, mix); err != nil {
+		return err
+	}
+	switch strings.ToLower(filepath.Ext(out)) {
+	case ".mp4", ".mov", ".m4v":
+		if p.Video == "" {
+			return ffmpeg("-i", mix, "-c:a", "aac", "-b:a", "192k", out)
+		}
+		return ffmpeg("-i", filepath.Join(dir, p.Video), "-i", mix, "-map", "0:v:0", "-map", "1:a:0",
+			"-c:v", "copy", "-c:a", "aac", "-b:a", "192k", out)
+	case ".wav":
+		return copyFile(mix, out)
+	default:
+		return ffmpeg("-i", mix, out)
+	}
+}
+
+// ExportDub asks where to save and writes the dubbed video or audio. It
+// returns an empty string when the dialog is cancelled.
+func (s *Service) ExportDub(id string, keepOriginal bool) (string, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return "", err
+	}
+	name := p.Name + " dublaj.wav"
+	if p.Video != "" {
+		name = p.Name + " dublaj.mp4"
+	}
+	out, err := application.Get().Dialog.SaveFile().SetFilename(unsafeName.Replace(name)).PromptForSingleSelection()
+	if err != nil || out == "" {
+		return "", err
+	}
+	return out, s.exportDub(id, keepOriginal, out)
+}
+
+// ExportAssets asks for a folder and writes the background, the character
+// voices and the transcript there.
+func (s *Service) ExportAssets(id string) (string, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return "", err
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return "", err
+	}
+	parent, err := application.Get().Dialog.OpenFile().
+		SetTitle("Dosyaların kaydedileceği klasör").
+		CanChooseDirectories(true).CanChooseFiles(false).CanCreateDirectories(true).
+		PromptForSingleSelection()
+	if err != nil || parent == "" {
+		return "", err
+	}
+	folder := filepath.Join(parent, unsafeName.Replace(p.Name)+" sesler")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		return "", err
+	}
+	return folder, exportAssets(dir, p, folder)
+}

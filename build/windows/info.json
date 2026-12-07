@@ -1,0 +1,15 @@
+{
+	"fixed": {
+		"file_version": "0.1.0"
+	},
+	"info": {
+		"0409": {
+			"ProductVersion": "0.1.0",
+			"CompanyName": "VoiceCast",
+			"FileDescription": "A voicecast application",
+			"LegalCopyright": "© 2026, VoiceCast",
+			"ProductName": "VoiceCast",
+			"Comments": "Dublaj stüdyosu"
+		}
+	}
+}

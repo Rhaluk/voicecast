@@ -1,0 +1,78 @@
+:root {
+  --booth: #1b1e2b;
+  --panel: #232739;
+  --raised: #2c3147;
+  --edge: #383e58;
+  --ink: #eceef6;
+  --dim: #9ba1bc;
+  --lamp: #f5b942;
+  --lamp-ink: #2a1e02;
+  --rec: #ff4d5e;
+  --film: #e9ecf3;
+  --ui: "Avenir Next", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --narrow: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app { height: 100%; margin: 0; overflow: hidden; }
+
+body {
+  background: var(--booth);
+  color: var(--ink);
+  font: 500 13px/1.45 var(--ui);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+h1, h2, h3, p { margin: 0; }
+h2 { font-size: 14px; font-weight: 600; }
+
+button, select, input, textarea { font: inherit; color: inherit; }
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--raised);
+  white-space: nowrap;
+}
+button:hover:not(:disabled) { border-color: #525a7c; }
+button:disabled { opacity: 0.4; }
+button.primary { background: var(--lamp); border-color: var(--lamp); color: var(--lamp-ink); font-weight: 600; }
+button.quiet { background: transparent; border-color: transparent; color: var(--dim); }
+button.quiet:hover:not(:disabled) { color: var(--ink); background: var(--raised); }
+button.icon { width: 32px; padding: 0; flex: none; }
+button.danger { background: var(--rec); border-color: var(--rec); color: #fff; }
+
+select, input[type="text"], textarea {
+  height: 32px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--booth);
+}
+textarea { height: auto; padding: 6px 10px; resize: none; }
+input[type="range"] { width: 100%; accent-color: var(--lamp); margin: 0; }
+input[type="checkbox"] { accent-color: var(--lamp); width: 15px; height: 15px; margin: 0; }
+input, textarea { user-select: text; }
+
+:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
+
+.row { display: flex; align-items: center; gap: 8px; }
+.grow { flex: 1; min-width: 0; }
+.dim { color: var(--dim); }
+.num { font-variant-numeric: tabular-nums; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

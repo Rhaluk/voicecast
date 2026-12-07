@@ -1,0 +1,307 @@
+package studio
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const mixRate = 48000
+
+// findTool looks on PATH first; apps started from Finder get a bare PATH, so
+// the usual install folders are tried as well.
+func findTool(name string) string {
+	if path, err := exec.LookPath(name); err == nil {
+		return path
+	}
+	for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"} {
+		path := filepath.Join(dir, name)
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return ""
+}
+
+func ffmpeg(args ...string) error {
+	tool := findTool("ffmpeg")
+	if tool == "" {
+		return errors.New("ffmpeg bulunamadı (brew install ffmpeg)")
+	}
+	cmd := exec.Command(tool, append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("ffmpeg: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+type mediaInfo struct {
+	Duration   float64
+	HasAudio   bool
+	VideoCodec string // empty when there is no real video stream
+}
+
+func probe(path string) (mediaInfo, error) {
+	var info mediaInfo
+	tool := findTool("ffprobe")
+	if tool == "" {
+		return info, errors.New("ffprobe bulunamadı (brew install ffmpeg)")
+	}
+	out, err := exec.Command(tool, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path).Output()
+	if err != nil {
+		return info, fmt.Errorf("dosya okunamadı: %s", filepath.Base(path))
+	}
+	var parsed struct {
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
+		Streams []struct {
+			Type        string `json:"codec_type"`
+			Codec       string `json:"codec_name"`
+			Disposition struct {
+				AttachedPic int `json:"attached_pic"`
+			} `json:"disposition"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return info, err
+	}
+	info.Duration, _ = strconv.ParseFloat(parsed.Format.Duration, 64)
+	for _, s := range parsed.Streams {
+		switch {
+		case s.Type == "audio":
+			info.HasAudio = true
+		case s.Type == "video" && s.Disposition.AttachedPic == 0 && info.VideoCodec == "":
+			info.VideoCodec = s.Codec
+		}
+	}
+	return info, nil
+}
+
+// prepareVideo returns the name of a copy of the video that the webview can
+// play, converting it only when the format needs it.
+func prepareVideo(source, dir, codec string) (string, error) {
+	ext := strings.ToLower(filepath.Ext(source))
+	playable := (codec == "h264" || codec == "hevc") && (ext == ".mp4" || ext == ".mov" || ext == ".m4v")
+	if playable {
+		name := "video" + ext
+		return name, copyFile(source, filepath.Join(dir, name))
+	}
+	return "video.mp4", ffmpeg("-i", source, "-map", "0:v:0", "-map", "0:a:0",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:a", "aac", filepath.Join(dir, "video.mp4"))
+}
+
+func copyFile(from, to string) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(to)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func num(v float64) string { return strconv.FormatFloat(v, 'f', 4, 64) }
+
+func clamp(v, low, high float64) float64 { return math.Max(low, math.Min(high, v)) }
+
+// takeFilters builds the ffmpeg filter chain for a take. lineLength is zero for
+// takes that do not belong to a line.
+func takeFilters(e Edits, rawLength, lineLength float64) string {
+	start := clamp(e.TrimStart, 0, rawLength)
+	end := clamp(rawLength-e.TrimEnd, start+0.05, math.Max(rawLength, start+0.05))
+	chain := []string{
+		fmt.Sprintf("atrim=start=%s:end=%s", num(start), num(end)),
+		"asetpts=PTS-STARTPTS",
+		fmt.Sprintf("aresample=%d", mixRate),
+		"highpass=f=60",
+	}
+	if e.Denoise {
+		chain = append(chain, "afftdn=nf=-28")
+	}
+	if e.Pitch != 0 {
+		factor := math.Pow(2, clamp(e.Pitch, -12, 12)/12)
+		chain = append(chain,
+			fmt.Sprintf("asetrate=%d", int(math.Round(mixRate*factor))),
+			fmt.Sprintf("aresample=%d", mixRate),
+			"atempo="+num(1/factor))
+	}
+
+	speed := e.Speed
+	if speed <= 0 {
+		speed = 1
+	}
+	speed = clamp(speed, 0.5, 2)
+	if e.FitLine && lineLength > 0 {
+		// Stretch toward the line, but never far enough to sound unnatural.
+		speed = clamp((end-start)/lineLength, 0.8, 1.35)
+	}
+	if math.Abs(speed-1) > 0.005 {
+		chain = append(chain, "atempo="+num(speed))
+	}
+	if e.Compress {
+		chain = append(chain, "acompressor=threshold=-18dB:ratio=3:attack=8:release=120:makeup=2")
+	}
+	if e.Echo > 0 {
+		chain = append(chain, "aecho=0.8:0.85:45|90:"+num(clamp(e.Echo, 0, 1)*0.5)+"|"+num(clamp(e.Echo, 0, 1)*0.3))
+	}
+	if e.Normalize {
+		chain = append(chain, "loudnorm=I=-18:TP=-2:LRA=11", fmt.Sprintf("aresample=%d", mixRate))
+	}
+	if e.GainDB != 0 {
+		chain = append(chain, "volume="+num(clamp(e.GainDB, -30, 18))+"dB")
+	}
+	return strings.Join(chain, ",")
+}
+
+// renderTake writes the edited version of a take and returns its length.
+func renderTake(dir string, t *Take, lineLength float64) error {
+	source := t.Raw
+	if t.Edits.UseConverted && t.Converted != "" {
+		source = t.Converted
+	}
+	out := "takes/" + t.ID + ".mix.wav"
+	err := ffmpeg("-i", filepath.Join(dir, source),
+		"-af", takeFilters(t.Edits, t.RawLength, lineLength),
+		"-ar", strconv.Itoa(mixRate), "-ac", "1", filepath.Join(dir, out))
+	if err != nil {
+		return err
+	}
+	info, err := probe(filepath.Join(dir, out))
+	if err != nil {
+		return err
+	}
+	t.Rendered, t.Duration = out, info.Duration
+	t.Revision++
+	return nil
+}
+
+type placedTake struct {
+	path     string
+	start    float64
+	lineFrom float64
+	lineTo   float64
+}
+
+func placedTakes(dir string, p *Project) []placedTake {
+	var out []placedTake
+	for _, line := range p.Lines {
+		t := p.take(line.TakeID)
+		if t == nil || t.Rendered == "" {
+			continue
+		}
+		start := math.Max(0, line.Start+t.Edits.Offset)
+		out = append(out, placedTake{
+			path:     filepath.Join(dir, t.Rendered),
+			start:    start,
+			lineFrom: math.Min(line.Start, start),
+			lineTo:   math.Max(line.End, start+t.Duration),
+		})
+	}
+	return out
+}
+
+// mixDub lays every selected take over the background. With keepOriginal the
+// original voices stay audible on the lines that have no take yet.
+func mixDub(dir string, p *Project, keepOriginal bool, out string) error {
+	takes := placedTakes(dir, p)
+	format := fmt.Sprintf("aresample=%d,aformat=channel_layouts=stereo", mixRate)
+
+	inputs := []string{"-i", filepath.Join(dir, "background.wav")}
+	graph := []string{"[0:a]" + format + "[bg]"}
+	labels := "[bg]"
+	next := 1
+
+	if keepOriginal {
+		inputs = append(inputs, "-i", filepath.Join(dir, "vocals.wav"))
+		chain := format
+		var muted []string
+		for _, t := range takes {
+			muted = append(muted, fmt.Sprintf("between(t,%s,%s)", num(t.lineFrom), num(t.lineTo)))
+		}
+		if len(muted) > 0 {
+			chain += ",volume=0:enable='" + strings.Join(muted, "+") + "'"
+		}
+		graph = append(graph, "[1:a]"+chain+"[orig]")
+		labels += "[orig]"
+		next = 2
+	}
+
+	for i, t := range takes {
+		inputs = append(inputs, "-i", t.path)
+		label := fmt.Sprintf("[t%d]", i)
+		graph = append(graph, fmt.Sprintf("[%d:a]%s,adelay=%d:all=1%s", next+i, format, int(t.start*1000), label))
+		labels += label
+	}
+
+	count := strings.Count(labels, "[")
+	graph = append(graph, fmt.Sprintf("%samix=inputs=%d:duration=first:normalize=0,alimiter=limit=0.97:level=false[out]", labels, count))
+
+	args := append(inputs, "-filter_complex", strings.Join(graph, ";"), "-map", "[out]", "-ar", strconv.Itoa(mixRate), out)
+	return ffmpeg(args...)
+}
+
+func srtTime(seconds float64) string {
+	ms := int(math.Round(seconds * 1000))
+	return fmt.Sprintf("%02d:%02d:%02d,%03d", ms/3600000, ms/60000%60, ms/1000%60, ms%1000)
+}
+
+var unsafeName = strings.NewReplacer("/", "-", "\\", "-", ":", "-", "*", "", "?", "", "\"", "", "<", "", ">", "", "|", "")
+
+// exportAssets writes the separated audio and the transcript into folder.
+func exportAssets(dir string, p *Project, folder string) error {
+	for _, name := range []string{"background.wav", "vocals.wav"} {
+		if err := copyFile(filepath.Join(dir, name), filepath.Join(folder, name)); err != nil {
+			return err
+		}
+	}
+
+	// One track per character, at the original timing.
+	for _, c := range p.Characters {
+		var spans []string
+		for _, l := range p.Lines {
+			if l.CharacterID == c.ID {
+				spans = append(spans, fmt.Sprintf("between(t,%s,%s)", num(l.Start-0.05), num(l.End+0.1)))
+			}
+		}
+		if len(spans) == 0 {
+			continue
+		}
+		name := fmt.Sprintf("%s_%s.wav", c.ID, unsafeName.Replace(c.Name))
+		err := ffmpeg("-i", filepath.Join(dir, "vocals.wav"),
+			"-af", "volume=0:enable='not("+strings.Join(spans, "+")+")'",
+			filepath.Join(folder, name))
+		if err != nil {
+			return err
+		}
+	}
+
+	var srt, txt strings.Builder
+	for i, l := range p.Lines {
+		name := l.CharacterID
+		if c := p.character(l.CharacterID); c != nil {
+			name = c.Name
+		}
+		fmt.Fprintf(&srt, "%d\n%s --> %s\n%s: %s\n\n", i+1, srtTime(l.Start), srtTime(l.End), name, l.Text)
+		fmt.Fprintf(&txt, "[%s] %s: %s\n", srtTime(l.Start), name, l.Text)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "transcript.srt"), []byte(srt.String()), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(folder, "transcript.txt"), []byte(txt.String()), 0o644)
+}

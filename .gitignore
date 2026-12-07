@@ -1,0 +1,20 @@
+.DS_Store
+.task
+bin
+frontend/dist
+frontend/node_modules
+frontend/bindings
+build/linux/appimage/build
+build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
+
+# Python
+.venv/
+__pycache__/
+
+# Downloaded model weights (see README)
+models/
+
+# Local clones kept next to the app, each with its own git history
+pyannote-audio/
+chimera-vocal-synth/
+lfs/

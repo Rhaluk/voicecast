@@ -1,0 +1,10 @@
+# Python 3.12. pyannote.audio is installed from its source repository
+# (https://github.com/pyannote/pyannote-audio).
+pyannote.audio>=4.0
+demucs>=4.1
+faster-whisper>=1.2
+coqui-tts>=0.28
+soundfile>=0.14
+scikit-learn>=1.5
+omegaconf>=2.3
+six
