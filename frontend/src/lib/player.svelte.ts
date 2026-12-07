@@ -28,27 +28,69 @@ class Player {
   private timer: ReturnType<typeof setInterval> | undefined;
   private stopAt: number | null = null;
   private clip = new Audio();
+  /** Film time where the loaded clip begins, when it belongs to a moment of the film. */
+  private clipAt: number | null = null;
+  /** The picture is silently following the clip. */
+  private following = false;
 
   constructor() {
     this.clip.onplay = () => {
       this.clipPlaying = true;
+      this.follow();
       this.clipTick();
     };
     this.clip.onpause = this.clip.onended = () => {
       this.clipPlaying = false;
       this.clipTime = this.clip.currentTime;
+      this.unfollow();
+    };
+    this.clip.onseeked = () => {
+      if (this.following) this.syncPicture(true);
     };
   }
 
   private clipTick = () => {
     this.clipTime = this.clip.currentTime;
+    if (this.following) this.syncPicture(false);
     if (!this.clip.paused) requestAnimationFrame(this.clipTick);
   };
+
+  /** Starts the muted picture at the clip's moment of the film. */
+  private follow() {
+    const video = this.video;
+    if (!video || this.clipAt === null) return;
+    this.endSolo();
+    this.stopAt = null;
+    this.side.pause();
+    this.following = true;
+    video.muted = true;
+    this.syncPicture(true);
+    video.play().catch(() => {});
+  }
+
+  private unfollow() {
+    if (!this.following) return;
+    this.following = false;
+    const video = this.video;
+    if (!video) return;
+    video.pause();
+    video.muted = this.monitor !== "original";
+    this.time = video.currentTime;
+  }
+
+  private syncPicture(force: boolean) {
+    const video = this.video;
+    if (!video || this.clipAt === null) return;
+    const want = Math.max(0, this.clipAt + this.clip.currentTime);
+    if (force || (!video.seeking && Math.abs(video.currentTime - want) > 0.15)) video.currentTime = want;
+    this.time = video.currentTime;
+  }
 
   attach(video: HTMLMediaElement) {
     this.video = video;
     this.time = 0;
     video.onplay = () => {
+      if (this.following) return; // the clip is the clock
       this.clip.pause();
       this.playing = true;
       this.syncSide(true);
@@ -56,12 +98,14 @@ class Player {
       this.timer = setInterval(this.tick, 30);
     };
     video.onpause = () => {
+      if (this.following) return;
       this.playing = false;
       this.side.pause();
       clearInterval(this.timer);
       this.time = video.currentTime;
     };
     video.onseeked = () => {
+      if (this.following) return;
       this.time = video.currentTime;
       this.syncSide(true);
     };
@@ -72,6 +116,7 @@ class Player {
     this.side.pause();
     this.clip.pause();
     clearInterval(this.timer);
+    this.following = false;
     this.video = null;
     this.solo = "";
     this.monitor = "original";
@@ -224,30 +269,34 @@ class Player {
     this.video?.pause();
   }
 
-  private load(url: string) {
+  private load(url: string, at: number | null) {
+    this.clipAt = at;
     if (this.clipUrl === url) return;
     this.clip.src = url;
     this.clipUrl = url;
     this.clipTime = 0;
   }
 
-  /** Plays a single file from the start. */
-  playClip(url: string) {
+  /**
+   * Plays a single file from the start. With `at`, the picture plays along
+   * silently from that film time.
+   */
+  playClip(url: string, at: number | null = null) {
     this.pause();
-    this.load(url);
+    this.load(url, at);
     this.clip.currentTime = 0;
     this.clip.play().catch((e) => notify(errorText(e), true));
   }
 
-  toggleClip(url: string) {
+  toggleClip(url: string, at: number | null = null) {
     if (this.clipUrl === url && !this.clip.paused) return this.clip.pause();
     this.pause();
-    this.load(url);
+    this.load(url, at);
     this.clip.play().catch((e) => notify(errorText(e), true));
   }
 
-  seekClip(url: string, time: number) {
-    this.load(url);
+  seekClip(url: string, time: number, at: number | null = null) {
+    this.load(url, at);
     this.clip.currentTime = time;
     this.clipTime = time;
   }

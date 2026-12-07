@@ -5,7 +5,8 @@
   import { clock } from "./app.svelte";
   import { player } from "./player.svelte";
 
-  let { url, color }: { url: string; color?: string } = $props();
+  // `at`: film time where this file begins; the picture then plays along.
+  let { url, color, at = null }: { url: string; color?: string; at?: number | null } = $props();
 
   let duration = $state(0);
 
@@ -15,12 +16,12 @@
 
   function seek(event: MouseEvent) {
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    player.seekClip(url, ((event.clientX - box.left) / box.width) * duration);
+    player.seekClip(url, ((event.clientX - box.left) / box.width) * duration, at);
   }
 </script>
 
 <div class="player">
-  <button class="primary toggle" onclick={() => player.toggleClip(url)} aria-label={playing ? "Duraklat" : "Dinle"}>
+  <button class="primary toggle" onclick={() => player.toggleClip(url, at)} aria-label={playing ? "Duraklat" : "Dinle"}>
     <Icon name={playing ? "pause-fill" : "play-fill"} size={18} />
   </button>
   <div class="grow">

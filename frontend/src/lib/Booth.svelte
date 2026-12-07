@@ -71,6 +71,10 @@
     ],
   );
   const shown = $derived(tabs.find((t) => t.id === source && t.url) ?? tabs.findLast((t) => t.url));
+  // Where in the film the shown file begins, so the picture can play along.
+  const shownAt = $derived(
+    !line || !shown ? null : shown.id === "original" ? line.start : take ? line.start + take.edits.offset : null,
+  );
 
   $effect(() => {
     localStorage.setItem("auto", auto ? "1" : "0");
@@ -286,7 +290,7 @@
         {/each}
       </div>
       {#key shown.url}
-        <AudioPlayer url={shown.url} color={shown.id === "original" ? character(line!.characterId)?.color : undefined} />
+        <AudioPlayer url={shown.url} at={shownAt} color={shown.id === "original" ? character(line!.characterId)?.color : undefined} />
       {/key}
       {#if take && line}
         <button onclick={watch}><Icon name="film-strip" />Bu kayıtla sahneyi izle</button>
@@ -300,7 +304,7 @@
       {#each takes as t, i (t.id)}
         {@const url = media(t.rendered, t.revision)}
         <div class="take" class:on={t.id === take?.id}>
-          <button class="quiet icon" onclick={() => player.toggleClip(url)} aria-label="Dinle">
+          <button class="quiet icon" onclick={() => player.toggleClip(url, line ? line.start + t.edits.offset : null)} aria-label="Dinle">
             <Icon name={player.clipUrl === url && player.clipPlaying ? "pause-fill" : "play-fill"} size={12} />
           </button>
           <button class="quiet grow name" onclick={() => (takeId = t.id)}>
