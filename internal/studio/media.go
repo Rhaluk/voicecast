@@ -35,6 +35,9 @@ func mediaHandler(root, token string) http.Handler {
 		}
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Cache-Control", "no-store")
+		if strings.HasSuffix(rest, ".flac") {
+			w.Header().Set("Content-Type", "audio/flac") // the system table says audio/x-flac
+		}
 		http.ServeFile(w, r, filepath.Join(root, rest))
 	})
 }

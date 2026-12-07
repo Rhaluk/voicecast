@@ -30,7 +30,9 @@
 
   async function open(id: string) {
     const project = await run("Proje açılıyor", () => Service.OpenProject(id));
-    if (project) app.project = asProject(project);
+    if (!project) return;
+    app.project = asProject(project);
+    if (project.notice) notify(project.notice, true);
   }
 
   async function remove(id: string) {

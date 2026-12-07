@@ -120,14 +120,15 @@ class Player {
       if (line.characterId !== characterId) continue;
       const last = this.segments.at(-1);
       // Close neighbours play as one stretch, without a stutter between them.
-      if (last && line.start - last.end < 0.4) last.end = line.end;
+      if (last && line.start - last.end < 0.4) last.end = Math.max(last.end, line.end);
       else this.segments.push({ start: line.start, end: line.end });
     }
     if (!this.segments.length) return;
 
     this.clip.pause();
     this.side.pause();
-    this.side.src = media("vocals.wav");
+    const track = app.project.characters.find((c) => c.id === characterId)?.track;
+    this.side.src = media(track || "vocals.wav", Date.now());
     this.stopAt = null;
     this.solo = characterId;
     video.muted = true;

@@ -208,6 +208,7 @@ type placedTake struct {
 	start    float64
 	lineFrom float64
 	lineTo   float64
+	line     Line
 }
 
 func placedTakes(dir string, p *Project) []placedTake {
@@ -223,9 +224,70 @@ func placedTakes(dir string, p *Project) []placedTake {
 			start:    start,
 			lineFrom: math.Min(line.Start, start),
 			lineTo:   math.Max(line.End, start+t.Duration),
+			line:     line,
 		})
 	}
 	return out
+}
+
+type span struct{ from, to float64 }
+
+// without cuts the stretch [from, to] out of the spans.
+func without(spans []span, from, to float64) []span {
+	var out []span
+	for _, s := range spans {
+		if to <= s.from || from >= s.to {
+			out = append(out, s)
+			continue
+		}
+		if from > s.from {
+			out = append(out, span{s.from, from})
+		}
+		if to < s.to {
+			out = append(out, span{to, s.to})
+		}
+	}
+	return out
+}
+
+// stillSpoken finds, per character, what must be heard again after the dubbed
+// lines were silenced: lines without a take that fall inside a silenced
+// stretch, whether they are spoken at the same time or a long take runs into them.
+func stillSpoken(p *Project, takes []placedTake) map[string][]span {
+	dubbed := map[string]bool{}
+	for _, t := range takes {
+		dubbed[t.line.ID] = true
+	}
+	out := map[string][]span{}
+	for _, l := range p.Lines {
+		if dubbed[l.ID] {
+			continue
+		}
+		var parts []span
+		for _, t := range takes {
+			if from, to := math.Max(l.Start, t.lineFrom), math.Min(l.End, t.lineTo); to > from {
+				parts = append(parts, span{from, to})
+			}
+		}
+		// Never bring back the very voice a take replaces.
+		for _, t := range takes {
+			if t.line.CharacterID == l.CharacterID {
+				parts = without(parts, t.line.Start, t.line.End)
+			}
+		}
+		if len(parts) > 0 {
+			out[l.CharacterID] = append(out[l.CharacterID], parts...)
+		}
+	}
+	return out
+}
+
+func during(spans []span) string {
+	terms := make([]string, len(spans))
+	for i, s := range spans {
+		terms[i] = fmt.Sprintf("between(t,%s,%s)", num(s.from), num(s.to))
+	}
+	return strings.Join(terms, "+")
 }
 
 // mixDub lays every selected take over the background. With keepOriginal the
@@ -233,36 +295,51 @@ func placedTakes(dir string, p *Project) []placedTake {
 func mixDub(dir string, p *Project, keepOriginal bool, out string) error {
 	takes := placedTakes(dir, p)
 	format := fmt.Sprintf("aresample=%d,aformat=channel_layouts=stereo", mixRate)
+	// Short frames, so that muting starts and stops where it should.
+	gated := format + ",asetnsamples=n=480:p=0"
 
 	inputs := []string{"-i", filepath.Join(dir, "background.wav")}
 	graph := []string{"[0:a]" + format + "[bg]"}
 	labels := "[bg]"
 	next := 1
+	add := func(path, chain string) {
+		label := fmt.Sprintf("[a%d]", next)
+		inputs = append(inputs, "-i", path)
+		graph = append(graph, fmt.Sprintf("[%d:a]%s%s", next, chain, label))
+		labels += label
+		next++
+	}
 
 	if keepOriginal {
-		inputs = append(inputs, "-i", filepath.Join(dir, "vocals.wav"))
-		chain := format
-		var muted []string
+		var muted []span
 		for _, t := range takes {
-			muted = append(muted, fmt.Sprintf("between(t,%s,%s)", num(t.lineFrom), num(t.lineTo)))
+			muted = append(muted, span{t.lineFrom, t.lineTo})
 		}
+		chain := gated
 		if len(muted) > 0 {
-			chain += ",volume=0:enable='" + strings.Join(muted, "+") + "'"
+			chain += ",volume=0:enable='" + during(muted) + "'"
 		}
-		graph = append(graph, "[1:a]"+chain+"[orig]")
-		labels += "[orig]"
-		next = 2
+		add(filepath.Join(dir, "vocals.wav"), chain)
+
+		spoken := stillSpoken(p, takes)
+		for _, c := range p.Characters {
+			parts := spoken[c.ID]
+			if len(parts) == 0 {
+				continue
+			}
+			source := filepath.Join(dir, "vocals.wav")
+			if c.Track != "" {
+				source = filepath.Join(dir, c.Track)
+			}
+			add(source, gated+",volume=0:enable='not("+during(parts)+")'")
+		}
 	}
 
-	for i, t := range takes {
-		inputs = append(inputs, "-i", t.path)
-		label := fmt.Sprintf("[t%d]", i)
-		graph = append(graph, fmt.Sprintf("[%d:a]%s,adelay=%d:all=1%s", next+i, format, int(t.start*1000), label))
-		labels += label
+	for _, t := range takes {
+		add(t.path, fmt.Sprintf("%s,adelay=%d:all=1", format, int(t.start*1000)))
 	}
 
-	count := strings.Count(labels, "[")
-	graph = append(graph, fmt.Sprintf("%samix=inputs=%d:duration=first:normalize=0,alimiter=limit=0.97:level=false[out]", labels, count))
+	graph = append(graph, fmt.Sprintf("%samix=inputs=%d:duration=first:normalize=0,alimiter=limit=0.97:level=false[out]", labels, next))
 
 	args := append(inputs, "-filter_complex", strings.Join(graph, ";"), "-map", "[out]", "-ar", strconv.Itoa(mixRate), out)
 	return ffmpeg(args...)
@@ -285,6 +362,13 @@ func exportAssets(dir string, p *Project, folder string) error {
 
 	// One track per character, at the original timing.
 	for _, c := range p.Characters {
+		name := fmt.Sprintf("%s_%s.wav", c.ID, unsafeName.Replace(c.Name))
+		if c.Track != "" {
+			if err := ffmpeg("-i", filepath.Join(dir, c.Track), filepath.Join(folder, name)); err != nil {
+				return err
+			}
+			continue
+		}
 		var spans []string
 		for _, l := range p.Lines {
 			if l.CharacterID == c.ID {
@@ -294,7 +378,6 @@ func exportAssets(dir string, p *Project, folder string) error {
 		if len(spans) == 0 {
 			continue
 		}
-		name := fmt.Sprintf("%s_%s.wav", c.ID, unsafeName.Replace(c.Name))
 		err := ffmpeg("-i", filepath.Join(dir, "vocals.wav"),
 			"-af", "volume=0:enable='not("+strings.Join(spans, "+")+")'",
 			filepath.Join(folder, name))

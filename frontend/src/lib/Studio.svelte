@@ -29,7 +29,10 @@
     if (!player.playing || draft) return;
     untrack(() => {
       if (player.monitor === "background") return; // recording keeps its line
-      const current = lines.find((l) => time >= l.start && time < l.end);
+      const speaking = (l: Line) => time >= l.start && time < l.end;
+      // Of two lines spoken at once, the chosen one stays chosen.
+      if (lines.some((l) => l.id === selected && speaking(l))) return;
+      const current = lines.find(speaking);
       if (current) selected = current.id;
     });
   });
@@ -53,13 +56,16 @@
     const start = Math.max(0, Math.min(player.time, duration - 0.5));
     const next = lines.find((l) => l.start > start + 0.2);
     const previous = lines.findLast((l) => l.start <= start) ?? lines[0];
+    // Someone talking over a line is most likely another person.
+    const over = lines.some((l) => start >= l.start && start < l.end);
     draft = {
       id: "",
-      characterId: previous?.characterId ?? "",
+      characterId: over ? "" : (previous?.characterId ?? ""),
       start,
       end: Math.min(start + 2, duration, next?.start ?? duration),
       text: "",
       takeId: "",
+      swapped: false,
     };
   }
 

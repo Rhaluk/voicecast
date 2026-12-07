@@ -25,6 +25,7 @@ type Character struct {
 	Color     string  `json:"color"`
 	Seconds   float64 `json:"seconds"`
 	Reference string  `json:"reference"`
+	Track     string  `json:"track"` // its own audio channel, timed like the source
 }
 
 // Line is one spoken sentence of the script.
@@ -35,6 +36,7 @@ type Line struct {
 	End         float64 `json:"end"`
 	Text        string  `json:"text"`
 	TakeID      string  `json:"takeId"`
+	Swapped     bool    `json:"swapped"` // the separated voices are exchanged here
 }
 
 // Edits are the non destructive changes applied to a take.
@@ -89,6 +91,8 @@ type Project struct {
 	Characters []Character `json:"characters"`
 	Lines      []Line      `json:"lines"`
 	Takes      []Take      `json:"takes"`
+	Channels   bool        `json:"channels"`         // character channels match the lines
+	Notice     string      `json:"notice,omitempty"` // told to the user once, not saved
 }
 
 // Summary is a project as shown in the project list.

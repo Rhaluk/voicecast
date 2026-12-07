@@ -58,6 +58,7 @@ export async function apply(label: string, job: () => PromiseLike<bound.Project 
   if (!result) return null;
   const project = asProject(result);
   app.project = project;
+  if (project.notice) notify(project.notice, true);
   return project;
 }
 

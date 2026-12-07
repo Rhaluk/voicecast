@@ -8,3 +8,8 @@ soundfile>=0.14
 scikit-learn>=1.5
 omegaconf>=2.3
 six
+einops
+rotary-embedding-torch==0.8.3
+torchinfo
+# Install separately, without its dependencies (they would downgrade numpy):
+#   uv pip install --no-deps clearvoice==0.1.2

@@ -6,6 +6,7 @@ Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails
 
 - Videodan veya ses dosyasından arka plan sesini ayırır.
 - Karakterleri otomatik bulur, her birinin ses örneğini ve transkriptini çıkarır.
+- Her karaktere ayrı bir ses kanalı çıkarır. Aynı anda konuşulan yerleri (iki replik aynı aralıkta, farklı karakterler) MossFormer2 ile bölüp kanallara dağıtır; bir repliği dublajlamak ötekinin sesini silmez. Sesler yanlış karakterlere giderse repliğin altındaki "Sesleri değiştir" ile düzeltilir. Çakışmalar kendiliğinden bulunmaz: ikinci repliği siz eklersiniz. Eski veya gürültülü kayıtlarda ayırma kusurlu olabilir, sesler birbirine sızabilir. Model ilk kullanımda indirilir (670 MB).
 - Hatalı yerleri elle düzeltmenizi sağlar: replik aralığı, karakteri ve metni değiştirilir, yeni replik eklenir veya silinir. Silinen repliğin kayıtları "Ses testi" bölümünde kalır.
 - Tek bir karakteri videoyla senkron dinletir.
 - Transkript ve karakter ayırma modellerini, parametreleriyle birlikte Ayarlar ekranından değiştirmenizi sağlar.
@@ -23,6 +24,7 @@ Gerekenler: Go 1.26+, Node 20+, [Wails 3 CLI](https://v3.wails.io), [uv](https:/
 brew install ffmpeg uv
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -r engine/requirements.txt
+uv pip install --python .venv/bin/python --no-deps clearvoice==0.1.2   # konuşma ayırma ağı
 
 # Konuşmacı tanıma modeli
 .venv/bin/hf download pyannote/embedding --local-dir models/pyannote-embedding

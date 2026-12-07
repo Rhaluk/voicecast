@@ -31,6 +31,17 @@
     if (id !== undefined) onselect(id);
   }
 
+  // Another character speaks during this line, so their voices were separated.
+  const simultaneous = (line: Line) =>
+    app.project!.lines.some((l) => l.characterId !== line.characterId && l.start < line.end && line.start < l.end);
+
+  async function swap(lineId: string) {
+    player.pause();
+    player.endSolo();
+    await apply("Sesler yer değiştiriyor", () => Service.SwapVoices(app.project!.id, lineId));
+    player.refresh();
+  }
+
   async function reassign(lineId: string, value: string) {
     await apply("Karakter sesleri güncelleniyor", () =>
       Service.SetLineCharacter(app.project!.id, lineId, value === "new" ? "" : value),
@@ -73,6 +84,15 @@
             <button class="quiet" onclick={() => (draft = { ...line })}>
               <Icon name="pencil-simple" />Düzelt
             </button>
+            {#if simultaneous(line)}
+              <button
+                class="quiet"
+                onclick={() => swap(line.id)}
+                title="Aynı anda konuşan iki ses yanlış karakterlere gittiyse yer değiştirir"
+              >
+                <Icon name="arrows-left-right" />Sesleri değiştir
+              </button>
+            {/if}
             <select value={line.characterId} onchange={(e) => reassign(line.id, e.currentTarget.value)} aria-label="Repliğin karakteri">
               {#each app.project!.characters as c (c.id)}
                 <option value={c.id}>{c.name}</option>

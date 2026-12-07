@@ -42,6 +42,13 @@
   const take = $derived(
     takes.find((t) => t.id === takeId) ?? takes.find((t) => t.id === line?.takeId) ?? takes.at(-1),
   );
+  // A take longer than its line can run into the one spoken after it.
+  const spill = $derived.by(() => {
+    if (!line || !take) return 0;
+    const until = line.start + take.edits.offset + take.duration;
+    const next = app.project!.lines.find((l) => l.id !== line.id && l.start >= line.end - 0.05);
+    return next ? Math.max(0, until - next.start) : 0;
+  });
   const countdown = $derived(recording && line ? Math.ceil(line.start - player.time) : 0);
 
   // Level over the last second or so, in dBFS.
@@ -310,6 +317,12 @@
           <button class="quiet icon" onclick={() => remove(t.id)} aria-label="Kaydı sil"><Icon name="trash" /></button>
         </div>
       {/each}
+      {#if spill > 0.15}
+        <p class="advice row">
+          <Icon name="warning-circle" />Bu kayıt sonraki replikle {spill.toFixed(1)} sn çakışıyor. Kırpın, hızlandırın ya
+          da yeniden kaydedin.
+        </p>
+      {/if}
       {#if take?.warning}
         <p class="advice row"><Icon name="warning-circle" />{take.warning}</p>
       {/if}

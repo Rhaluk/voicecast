@@ -31,6 +31,8 @@ import soundfile as sf
 import torch
 import torchaudio.functional as AF
 
+import channels
+
 ROOT = Path(__file__).resolve().parent.parent
 EMBEDDING_CHECKPOINT = ROOT / "models" / "pyannote-embedding" / "pytorch_model.bin"
 SR = 16000
@@ -341,50 +343,59 @@ def assign_characters(wave, lines, num_speakers, options):
 
 
 def build_references(project_dir, lines, model):
-    """For each character: a clean reference clip and a voice print."""
-    vocals, rate = sf.read(str(project_dir / "vocals.wav"), dtype="float32", always_2d=True)
-    vocals = vocals.mean(axis=1)
+    """For each character: its own channel, a clean reference clip and a voice
+    print. Returns the characters and a warning for the user."""
     wave = read_mono(project_dir / "vocals.wav")
+    tracks, rate, warning = channels.build_channels(
+        project_dir,
+        lines,
+        wave,
+        embed=lambda piece: embed(piece, model),
+        network=lambda: cached("separator", channels.load_separator),
+        progress=lambda stage, done: progress(stage, 0.9 + 0.08 * done),
+    )
     ref_dir = project_dir / "characters"
     ref_dir.mkdir(exist_ok=True)
-
-    by_character = {}
-    for line in lines:
-        by_character.setdefault(line["characterId"], []).append(line)
+    regions = channels.overlaps(lines)
 
     characters, prints = [], {}
-    for character_id, own in by_character.items():
-        pieces, pieces16, collected = [], [], 0.0
-        for line in sorted(own, key=lambda l: l["end"] - l["start"], reverse=True):
+    for character_id, track in tracks.items():
+        own = [l for l in lines if l["characterId"] == character_id]
+        # Prefer the moments spoken alone; separated audio only if there are none.
+        spans = channels.clean_spans(lines, character_id, regions)
+        if sum(b - a for a, b in spans) < 1.0:
+            spans = [(l["start"], l["end"]) for l in own]
+        pieces, collected = [], 0.0
+        for start, end in sorted(spans, key=lambda s: s[1] - s[0], reverse=True):
             if collected >= MAX_REFERENCE_SECONDS:
                 break
-            pieces.append(vocals[int(line["start"] * rate) : int(line["end"] * rate)])
-            pieces16.append(clip(wave, line["start"], line["end"]))
-            collected += line["end"] - line["start"]
+            pieces.append(track[int(start * rate) : int(end * rate)].mean(axis=1))
+            collected += end - start
         path = ref_dir / f"{character_id}.wav"
         sf.write(str(path), np.concatenate(pieces), rate)
-        prints[character_id] = embed(torch.cat(pieces16), model).tolist()
+        prints[character_id] = embed(read_mono(path), model).tolist()
         characters.append(
             {
                 "id": character_id,
                 "seconds": round(sum(l["end"] - l["start"] for l in own), 2),
                 "reference": f"characters/{character_id}.wav",
+                "track": f"tracks/{character_id}.flac",
             }
         )
 
     # Voice prints from different models cannot be compared, so record which.
     (project_dir / "voiceprints.json").write_text(json.dumps({"model": model, "prints": prints}))
-    return characters
+    return characters, warning
 
 
 # --- commands --------------------------------------------------------------
 
 
 def finish_characters(project_dir, lines, method, options):
-    progress("Karakter sesleri çıkarılıyor", 0.96)
-    characters = build_references(project_dir, lines, options["embeddingModel"])
+    progress("Karakter sesleri çıkarılıyor", 0.9)
+    characters, warning = build_references(project_dir, lines, options["embeddingModel"])
     characters.sort(key=lambda c: int(c["id"][1:]))
-    return {"method": method, "lines": lines, "characters": characters}
+    return {"method": method, "lines": lines, "characters": characters, "warning": warning}
 
 
 def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo", beamSize=5, vad=True,
@@ -429,7 +440,8 @@ def voiceprints(project_dir):
 def cmd_references(projectDir, lines):
     project_dir = Path(projectDir)
     model, _ = voiceprints(project_dir)
-    return {"characters": build_references(project_dir, lines, model)}
+    characters, warning = build_references(project_dir, lines, model)
+    return {"characters": characters, "warning": warning}
 
 
 def cmd_match(projectDir, audio):

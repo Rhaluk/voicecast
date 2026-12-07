@@ -73,7 +73,7 @@ func (s *Service) SaveLine(id string, line Line) (*Project, error) {
 					}
 				}
 			}
-			line.TakeID = old.TakeID
+			line.TakeID, line.Swapped = old.TakeID, old.Swapped
 			*old = line
 		}
 		slices.SortStableFunc(p.Lines, func(a, b Line) int { return cmp.Compare(a.Start, b.Start) })
@@ -113,6 +113,39 @@ func (s *Service) DeleteLine(id, lineID string) (*Project, error) {
 		return nil, err
 	}
 	if err := s.renderAgain(id, refit); err != nil {
+		return nil, err
+	}
+	return s.rebuildCharacters(id)
+}
+
+// simultaneous reports whether two characters speak at once on these lines.
+func simultaneous(a, b Line) bool {
+	return a.ID != b.ID && a.CharacterID != b.CharacterID && a.Start < b.End && b.Start < a.End
+}
+
+// SwapVoices exchanges the two separated voices where a line is spoken at the
+// same time as another, for when each went to the wrong character.
+func (s *Service) SwapVoices(id, lineID string) (*Project, error) {
+	_, err := s.store.update(id, func(p *Project) error {
+		l := p.line(lineID)
+		if l == nil {
+			return errors.New("satır bulunamadı")
+		}
+		swapped, found := l.Swapped, false
+		for i := range p.Lines {
+			if simultaneous(*l, p.Lines[i]) {
+				found = true
+				swapped = swapped || p.Lines[i].Swapped
+				p.Lines[i].Swapped = false
+			}
+		}
+		if !found {
+			return errors.New("bu replik başka bir karakterle aynı anda değil")
+		}
+		l.Swapped = !swapped
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return s.rebuildCharacters(id)

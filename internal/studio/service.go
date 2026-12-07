@@ -169,8 +169,20 @@ func (s *Service) Cancel() { s.engine.stop() }
 // ListProjects returns saved projects, newest first.
 func (s *Service) ListProjects() ([]Summary, error) { return s.store.list() }
 
-// OpenProject loads one project.
-func (s *Service) OpenProject(id string) (*Project, error) { return s.store.load(id) }
+// OpenProject loads one project. Projects without character channels, from an
+// earlier version or after a failed separation, get them now.
+func (s *Service) OpenProject(id string) (*Project, error) {
+	p, err := s.store.load(id)
+	if err != nil || !p.Analyzed || p.Channels {
+		return p, err
+	}
+	rebuilt, err := s.rebuildCharacters(id)
+	if err != nil {
+		p.Notice = "Karakter ses kanalları hazırlanamadı: " + err.Error()
+		return p, nil
+	}
+	return rebuilt, nil
+}
 
 // DeleteProject removes a project and all of its recordings.
 func (s *Service) DeleteProject(id string) error {
@@ -237,6 +249,7 @@ type analysis struct {
 	Method     string      `json:"method"`
 	Lines      []Line      `json:"lines"`
 	Characters []Character `json:"characters"`
+	Warning    string      `json:"warning"`
 }
 
 // Analyze separates the background, transcribes and finds the characters.
@@ -250,6 +263,9 @@ func (s *Service) Analyze(id string, numSpeakers int, language, model string) (*
 	if model == "" {
 		model = settings.TranscribeModel
 	}
+	if err := os.RemoveAll(filepath.Join(dir, "tracks")); err != nil {
+		return nil, err
+	}
 	var result analysis
 	err = s.engine.request("analyze", map[string]any{
 		"projectDir": dir, "numSpeakers": numSpeakers, "language": language, "model": model,
@@ -259,14 +275,25 @@ func (s *Service) Analyze(id string, numSpeakers int, language, model string) (*
 	if err != nil {
 		return nil, err
 	}
-	return s.store.update(id, func(p *Project) error {
+	return withNotice(result.Warning)(s.store.update(id, func(p *Project) error {
+		p.Channels = result.Warning == ""
 		nameCharacters(result.Characters)
 		p.Language, p.Method = result.Language, result.Method
 		p.Characters, p.Lines, p.Takes = result.Characters, result.Lines, nil
 		p.Analyzed = true
 		os.RemoveAll(filepath.Join(dir, "takes"))
 		return os.MkdirAll(filepath.Join(dir, "takes"), 0o755)
-	})
+	}))
+}
+
+// withNotice attaches a message for the user to a saved project.
+func withNotice(notice string) func(*Project, error) (*Project, error) {
+	return func(p *Project, err error) (*Project, error) {
+		if p != nil {
+			p.Notice = notice
+		}
+		return p, err
+	}
 }
 
 func nameCharacters(characters []Character) {
@@ -294,12 +321,13 @@ func (s *Service) FindCharacters(id string, numSpeakers int) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.store.update(id, func(p *Project) error {
+	return withNotice(result.Warning)(s.store.update(id, func(p *Project) error {
+		p.Channels = result.Warning == ""
 		nameCharacters(result.Characters)
 		p.Method, p.Characters = result.Method, result.Characters
 		for _, found := range result.Lines {
 			if l := p.line(found.ID); l != nil {
-				l.CharacterID = found.CharacterID
+				l.CharacterID, l.Swapped = found.CharacterID, false
 			}
 		}
 		// Old character ids and scores no longer mean the same voices.
@@ -314,7 +342,7 @@ func (s *Service) FindCharacters(id string, numSpeakers int) (*Project, error) {
 			}
 		}
 		return nil
-	})
+	}))
 }
 
 // RenameCharacter changes the display name of a character.
@@ -390,17 +418,20 @@ func (s *Service) rebuildCharacters(id string) (*Project, error) {
 	}
 	var result struct {
 		Characters []Character `json:"characters"`
+		Warning    string      `json:"warning"`
 	}
 	err = s.engine.request("references", map[string]any{"projectDir": dir, "lines": p.Lines}, &result, s.report)
 	if err != nil {
 		return nil, err
 	}
-	return s.store.update(id, func(p *Project) error {
+	return withNotice(result.Warning)(s.store.update(id, func(p *Project) error {
+		p.Channels = result.Warning == ""
 		var kept []Character
 		for _, c := range p.Characters {
 			i := slices.IndexFunc(result.Characters, func(r Character) bool { return r.ID == c.ID })
 			if i >= 0 {
-				c.Seconds, c.Reference = result.Characters[i].Seconds, result.Characters[i].Reference
+				found := result.Characters[i]
+				c.Seconds, c.Reference, c.Track = found.Seconds, found.Reference, found.Track
 				kept = append(kept, c)
 			}
 		}
@@ -417,7 +448,7 @@ func (s *Service) rebuildCharacters(id string) (*Project, error) {
 			}
 		}
 		return nil
-	})
+	}))
 }
 
 func (s *Service) convert(dir string, p *Project, t *Take, targetID, vcEngine string) error {
@@ -584,7 +615,13 @@ func (s *Service) LineClip(id, lineID string) (string, error) {
 	if l == nil {
 		return "", errors.New("satır bulunamadı")
 	}
-	name := fmt.Sprintf("clips/%d-%d.wav", int(l.Start*1000), int(l.End*1000))
+	source, version := "vocals.wav", int64(0)
+	if c := p.character(l.CharacterID); c != nil && c.Track != "" {
+		if info, err := os.Stat(filepath.Join(dir, c.Track)); err == nil {
+			source, version = c.Track, info.ModTime().UnixMilli()
+		}
+	}
+	name := fmt.Sprintf("clips/%s-%d-%d-%d.wav", l.CharacterID, int(l.Start*1000), int(l.End*1000), version)
 	out := filepath.Join(dir, name)
 	if _, err := os.Stat(out); err == nil {
 		return name, nil
@@ -592,7 +629,7 @@ func (s *Service) LineClip(id, lineID string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return "", err
 	}
-	return name, ffmpeg("-i", filepath.Join(dir, "vocals.wav"), "-ss", num(l.Start), "-to", num(l.End), "-ac", "1", out)
+	return name, ffmpeg("-i", filepath.Join(dir, source), "-ss", num(l.Start), "-to", num(l.End), "-ac", "1", out)
 }
 
 // changeTake applies a change to a copy of the take, renders it and saves.

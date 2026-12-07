@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"bytes"
 	"cmp"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +69,26 @@ func TestModelsOnThisMachine(t *testing.T) {
 	}
 	for _, m := range localModels(findHome(), huggingFaceCache(), nil) {
 		t.Logf("%-10s %-45s %5d MB", m.Kind, m.ID, m.Size>>20)
+	}
+}
+
+func TestStillSpokenKeepsTheOtherVoices(t *testing.T) {
+	dubbed := Line{ID: "l1", CharacterID: "c1", Start: 1, End: 3, TakeID: "t"}
+	p := &Project{Lines: []Line{
+		dubbed,
+		{ID: "l2", CharacterID: "c2", Start: 2, End: 4},   // spoken at the same time
+		{ID: "l3", CharacterID: "c1", Start: 2.5, End: 5}, // same voice as the dubbed line
+		{ID: "l4", CharacterID: "c3", Start: 3.2, End: 4}, // the take runs into it
+		{ID: "l5", CharacterID: "c2", Start: 9, End: 10},  // far away
+	}}
+	got := stillSpoken(p, []placedTake{{lineFrom: 1, lineTo: 3.8, line: dubbed}})
+	want := map[string][]span{
+		"c1": {{3, 3.8}}, // only outside the dubbed line itself
+		"c2": {{2, 3.8}},
+		"c3": {{3.2, 3.8}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 
@@ -199,6 +220,47 @@ func TestPipeline(t *testing.T) {
 	}
 	if free := p.take(take.ID); free == nil || free.LineID != "" || free.Edits.FitLine {
 		t.Fatalf("recording of a deleted line must stay as a free take: %+v", free)
+	}
+
+	// Two people at once: each gets a channel of their own.
+	first := p.Lines[0]
+	if p, err = s.SaveLine(p.ID, Line{Start: first.Start, End: first.End, Text: "aynı anda"}); err != nil {
+		t.Fatal(err)
+	}
+	if p.Notice != "" || !p.Channels {
+		t.Fatalf("overlap not separated: %q", p.Notice)
+	}
+	dir0, _ := s.store.dir(p.ID)
+	for _, c := range p.Characters {
+		if info, err := probe(filepath.Join(dir0, c.Track)); err != nil || !info.HasAudio {
+			t.Fatalf("no channel for %s: %v", c.ID, err)
+		}
+	}
+	if cached, _ := filepath.Glob(filepath.Join(dir0, "tracks", "cache", "*.npy")); len(cached) == 0 {
+		t.Fatal("separation did not run")
+	}
+	channel := func() []byte {
+		data, err := os.ReadFile(filepath.Join(dir0, p.character(p.line(first.ID).CharacterID).Track))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	before2 := channel()
+	if p, err = s.SwapVoices(p.ID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(before2, channel()) {
+		t.Fatal("swapping did not change the channel")
+	}
+	if p, err = s.SwapVoices(p.ID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before2, channel()) {
+		t.Fatal("swapping twice must restore the channel")
+	}
+	if _, err := s.LineClip(p.ID, first.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	out := filepath.Join(t.TempDir(), "dub.mp4")

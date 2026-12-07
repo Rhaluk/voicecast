@@ -21,9 +21,10 @@
   onMount(() => form.scrollIntoView({ block: "nearest" }));
 
   const valid = $derived(end - start >= 0.2);
-  const overlap = $derived(
-    app.project!.lines.find((l) => l.id !== line.id && start < l.end - 0.05 && end > l.start + 0.05),
+  const overlapping = $derived(
+    app.project!.lines.filter((l) => l.id !== line.id && start < l.end - 0.15 && end > l.start + 0.15),
   );
+  const sameVoice = $derived(overlapping.find((l) => l.characterId === characterId));
 
   function format(seconds: number) {
     const hundredths = Math.round(seconds * 100);
@@ -61,7 +62,7 @@
     player.endSolo();
     const before = new Set(app.project!.lines.map((l) => l.id));
     const project = await apply("Replik kaydediliyor", () =>
-      Service.SaveLine(app.project!.id, { id: line.id, characterId, start, end, text, takeId: "" }),
+      Service.SaveLine(app.project!.id, { id: line.id, characterId, start, end, text, takeId: "", swapped: false }),
     );
     if (!project) return;
     player.refresh();
@@ -128,8 +129,13 @@
 
   {#if !valid}
     <p class="warn">Bitiş, başlangıçtan en az 0,2 saniye sonra olmalı.</p>
-  {:else if overlap}
-    <p class="dim">Bu aralık {clock(overlap.start)} anındaki replikle çakışıyor.</p>
+  {:else if sameVoice}
+    <p class="warn">
+      {clock(sameVoice.start)} anındaki replik de bu karakterin. Aynı anda başka biri konuşuyorsa farklı karakter seçin;
+      sesler ancak o zaman ayrılır.
+    </p>
+  {:else if overlapping.length}
+    <p class="dim">{clock(overlapping[0].start)} anındaki replikle aynı anda: iki ses ayrı kanallara bölünecek.</p>
   {/if}
 
   <div class="row">
