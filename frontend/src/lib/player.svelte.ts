@@ -21,6 +21,22 @@ class Player {
   private segments: { start: number; end: number }[] = [];
   private monitorSrc = ""; // what the companion track plays outside solo
 
+  // Solo sound: each of the character's lines decoded into memory and started
+  // by the Web Audio clock at the picture's time. Nothing has to seek or catch
+  // up; the picture is the only clock.
+  private audio: AudioContext | null = null;
+  private soloLines: { id: string; start: number; end: number }[] = [];
+  private buffers = new Map<string, Promise<AudioBuffer | null>>();
+  private ready = new Map<string, AudioBuffer>();
+  private voices = new Map<string, AudioBufferSourceNode>();
+  private jumping = false;
+  private jumpToken = 0;
+
+  private cancelJump() {
+    this.jumpToken++;
+    this.jumping = false;
+  }
+
   video: HTMLMediaElement | null = null;
   private side = new Audio();
   // A timer, not animation frames: those stop when the window is not painting,
@@ -93,7 +109,7 @@ class Player {
       if (this.following) return; // the clip is the clock
       this.clip.pause();
       this.playing = true;
-      this.syncSide(true);
+      if (!this.solo) this.syncSide(true);
       clearInterval(this.timer);
       this.timer = setInterval(this.tick, 30);
     };
@@ -101,13 +117,19 @@ class Player {
       if (this.following) return;
       this.playing = false;
       this.side.pause();
+      this.silence();
       clearInterval(this.timer);
       this.time = video.currentTime;
     };
+    // The solo sound starts only once frames really move, and stops whenever
+    // they do not.
+    video.onplaying = () => this.voice();
+    video.onwaiting = video.onseeking = () => this.silence();
     video.onseeked = () => {
       if (this.following) return;
       this.time = video.currentTime;
-      this.syncSide(true);
+      if (this.solo) this.voice();
+      else this.syncSide(true);
     };
   }
 
@@ -117,6 +139,7 @@ class Player {
     this.clip.pause();
     clearInterval(this.timer);
     this.following = false;
+    this.endSolo();
     this.video = null;
     this.solo = "";
     this.monitor = "original";
@@ -127,30 +150,133 @@ class Player {
   private tick = () => {
     if (!this.video) return;
     this.time = this.video.currentTime;
+    if (this.solo) return this.soloTick();
     if (this.stopAt !== null && this.time >= this.stopAt) {
       this.stopAt = null;
       this.video.pause();
       return;
     }
-    if (this.solo && !this.followSolo()) return;
     this.syncSide(false);
   };
 
-  /** Jumps over everyone else's lines. Returns false after the last one. */
-  private followSolo(): boolean {
+  private soloTick() {
     const video = this.video!;
-    if (video.seeking) return true;
-    const next = this.segments.find((s) => video.currentTime < s.end);
+    const now = video.currentTime;
+    this.prefetch(now);
+    if (video.seeking || this.jumping) return;
+    // Jump over everyone else's lines.
+    const next = this.segments.find((s) => now < s.end);
     if (!next) {
       video.pause();
       this.endSolo();
-      return false;
+      return;
     }
-    if (video.currentTime < next.start - 0.05) {
-      this.side.pause();
-      video.currentTime = next.start;
+    if (now < next.start - 0.05) {
+      this.jump(next.start);
+      return;
     }
-    return true;
+    // Lines decoded after the sound started join in now.
+    if (!video.paused && video.readyState >= 3) this.voice();
+  }
+
+  /**
+   * Moves the picture to `time` and plays on only once it stands there and the
+   * sound for it is decoded. A seek while playing lets frames resume at an
+   * unknown moment; a fresh play() always announces itself with "playing",
+   * which is when the sound starts.
+   */
+  private async jump(time: number) {
+    const video = this.video;
+    if (!video) return;
+    const token = ++this.jumpToken;
+    this.jumping = true;
+    this.silence();
+    video.pause();
+    const due = this.soloLines.filter((l) => l.end > time).slice(0, 2);
+    const sound = Promise.all(due.map((l) => this.fetchLine(l.id)));
+    const seeked =
+      Math.abs(video.currentTime - time) < 0.01
+        ? Promise.resolve()
+        : new Promise((done) => video.addEventListener("seeked", done, { once: true }));
+    video.currentTime = time;
+    await Promise.race([Promise.all([sound, seeked]), new Promise((done) => setTimeout(done, 2500))]);
+    if (token !== this.jumpToken || !this.solo || this.video !== video) return;
+    this.jumping = false;
+    video.play().catch((e) => notify(errorText(e), true));
+  }
+
+  /** Decodes one line of the solo character, once. */
+  private fetchLine(id: string): Promise<AudioBuffer | null> {
+    let job = this.buffers.get(id);
+    if (job) return job;
+    const project = app.project!;
+    const ctx = this.audio!;
+    const ready = this.ready; // a later playSolo starts a new map
+    job = Service.LineClip(project.id, id)
+      .then((file) => fetch(media(file)))
+      .then((r) => r.arrayBuffer())
+      .then((data) => ctx.decodeAudioData(data))
+      .then((buffer) => {
+        ready.set(id, buffer);
+        return buffer;
+      })
+      .catch((error) => {
+        console.warn("line clip", id, error);
+        return null;
+      });
+    this.buffers.set(id, job);
+    return job;
+  }
+
+  /** Keeps the next few lines decoded ahead of the picture. */
+  private prefetch(now: number) {
+    let ahead = 0;
+    for (const line of this.soloLines) {
+      if (line.end <= now) continue;
+      this.fetchLine(line.id);
+      if (++ahead >= 4) break;
+    }
+  }
+
+  /**
+   * Starts every decoded line that is due within the next seconds, timed
+   * against the picture as it stands now. Lines already sounding are left alone.
+   */
+  private voice() {
+    const video = this.video;
+    const ctx = this.audio;
+    if (!this.solo || !video || !ctx || video.paused || video.seeking) return;
+    if (ctx.state === "suspended") ctx.resume();
+    const now = video.currentTime;
+    const clock = ctx.currentTime;
+    for (const line of this.soloLines) {
+      if (line.end <= now) continue;
+      if (line.start > now + 4) break;
+      if (this.voices.has(line.id)) continue;
+      const buffer = this.ready.get(line.id);
+      if (!buffer) continue;
+      const offset = Math.max(0, now - line.start);
+      if (offset >= buffer.duration) continue;
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.onended = () => {
+        if (this.voices.get(line.id) === source) this.voices.delete(line.id);
+      };
+      source.start(clock + Math.max(0, line.start - now), offset);
+      this.voices.set(line.id, source);
+    }
+  }
+
+  /** Stops all solo sound; voice() restarts it from the picture's time. */
+  private silence() {
+    for (const source of this.voices.values()) {
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {}
+    }
+    this.voices.clear();
   }
 
   /**
@@ -161,8 +287,10 @@ class Player {
     const video = this.video;
     if (!video || !app.project) return;
     this.segments = [];
-    for (const line of app.project.lines) {
+    this.soloLines = [];
+    for (const line of [...app.project.lines].sort((a, b) => a.start - b.start)) {
       if (line.characterId !== characterId) continue;
+      this.soloLines.push({ id: line.id, start: line.start, end: line.end });
       const last = this.segments.at(-1);
       // Close neighbours play as one stretch, without a stutter between them.
       if (last && line.start - last.end < 0.4) last.end = Math.max(last.end, line.end);
@@ -172,39 +300,60 @@ class Player {
 
     this.clip.pause();
     this.side.pause();
-    const track = app.project.characters.find((c) => c.id === characterId)?.track;
-    this.side.src = media(track || "vocals.wav", Date.now());
+    this.silence();
+    // Created inside the click, so the browser lets it sound.
+    this.audio ??= new AudioContext();
+    this.audio.resume();
+    // Lines may have been retimed since: decode afresh.
+    this.buffers = new Map();
+    this.ready = new Map();
     this.stopAt = null;
     this.solo = characterId;
     video.muted = true;
 
     const next = this.segments.find((s) => video.currentTime < s.end - 0.1) ?? this.segments[0];
-    video.currentTime = Math.max(next.start, video.currentTime < next.end ? video.currentTime : 0);
-    video.play().catch((e) => notify(errorText(e), true));
+    const start = Math.max(next.start, video.currentTime < next.end ? video.currentTime : 0);
+    // Granted now, inside the click; jump() plays again after an await.
+    video.play().catch(() => {});
+    this.jump(start);
   }
 
   /** Returns to what was audible before. */
   endSolo() {
     if (!this.solo) return;
     this.solo = "";
-    this.side.pause();
-    if (this.monitorSrc) this.side.src = this.monitorSrc;
+    this.cancelJump();
+    this.silence();
     if (this.video) this.video.muted = this.monitor !== "original";
   }
 
   private syncSide(force: boolean) {
     const video = this.video;
-    if (!video || (this.monitor === "original" && !this.solo)) return;
-    if (video.seeking && !force) return;
-    if (force || Math.abs(this.side.currentTime - video.currentTime) > 0.12) {
-      this.side.currentTime = video.currentTime;
+    if (!video || this.monitor === "original" || this.solo) return;
+    const side = this.side;
+    if (force) {
+      side.playbackRate = 1;
+      side.currentTime = video.currentTime;
+    } else if (!video.seeking && !side.seeking && side.readyState >= 3) {
+      // Seeking a file takes longer than a tick, and the picture runs on in the
+      // meantime: correcting every small drift with a seek kept the sound
+      // seeking, and silent, for good. Small drifts are caught up with speed.
+      const drift = side.currentTime - video.currentTime;
+      if (Math.abs(drift) > 0.5) {
+        side.playbackRate = 1;
+        side.currentTime = video.currentTime;
+      } else if (Math.abs(drift) > 0.04) {
+        side.playbackRate = drift > 0 ? 0.95 : 1.05;
+      } else {
+        side.playbackRate = 1;
+      }
     }
-    if (!video.paused && this.side.paused) this.side.play().catch(() => {});
+    if (!video.paused && side.paused) side.play().catch(() => {});
   }
 
   async setMonitor(mode: Monitor) {
     if (!this.video || !app.project) return;
-    this.solo = "";
+    this.endSolo();
     this.side.pause();
     try {
       if (mode === "background") {
@@ -242,6 +391,7 @@ class Player {
 
   toggle() {
     if (!this.video) return;
+    this.cancelJump();
     this.clip.pause();
     this.stopAt = null;
     if (this.video.paused) this.video.play().catch((e) => notify(errorText(e), true));
@@ -265,6 +415,7 @@ class Player {
   }
 
   pause() {
+    this.cancelJump();
     this.stopAt = null;
     this.video?.pause();
   }
