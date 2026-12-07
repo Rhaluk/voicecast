@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -19,16 +20,52 @@ func TestTakeFiltersFitIsClamped(t *testing.T) {
 
 func TestSettingsSurviveBadValues(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
-	if got := loadSettings(path); got != defaultSettings() {
+	if got := loadSettings(path); !reflect.DeepEqual(got, defaultSettings()) {
 		t.Fatalf("missing file: %+v", got)
 	}
 	os.WriteFile(path, []byte(`{"transcribeModel":"medium"}`), 0o644)
-	if got := loadSettings(path); got.TranscribeModel != "medium" || !got.VAD || got.Threshold != 0.8 {
+	if got := loadSettings(path); got.TranscribeModel != "Systran/faster-whisper-medium" || !got.VAD || got.Threshold != 0.8 {
 		t.Fatalf("partial file must keep other defaults: %+v", got)
 	}
-	got, err := saveSettings(path, Settings{Method: "nonsense", BeamSize: 99, Threshold: 5})
-	if err != nil || got.Method != "auto" || got.BeamSize != 5 || got.Threshold != 1.2 {
+	got, err := saveSettings(path, Settings{BeamSize: 99, Threshold: 5})
+	if err != nil || got.ModelFolders == nil || got.BeamSize != 5 || got.Threshold != 1.2 {
 		t.Fatalf("bad values: %+v %v", got, err)
+	}
+}
+
+func TestModelsFoundByTheirFiles(t *testing.T) {
+	root := t.TempDir()
+	write := func(path, content string) {
+		full := filepath.Join(root, path)
+		os.MkdirAll(filepath.Dir(full), 0o755)
+		os.WriteFile(full, []byte(content), 0o644)
+	}
+	write("speech/model.bin", "x")
+	write("speech/vocabulary.txt", "x")
+	write("speech/config.json", `{"alignment_heads":[]}`)
+	write("translator/model.bin", "x") // CTranslate2, but not Whisper
+	write("translator/vocabulary.txt", "x")
+	write("translator/config.json", `{}`)
+	write("splitter/config.yaml", "pipeline:\n  name: pyannote.audio.pipelines.SpeakerDiarization\n")
+	write("broken/pytorch_model.bin", "not a zip")
+
+	got := map[string]string{}
+	for _, m := range folderModels(root) {
+		got[m.Name] = m.Kind
+	}
+	want := map[string]string{"speech": kindTranscribe, "splitter": kindPipeline}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// TestModelsOnThisMachine lists what is really on disk (skipped on CI).
+func TestModelsOnThisMachine(t *testing.T) {
+	if os.Getenv("VOICECAST_SAMPLE") == "" {
+		t.Skip("local only")
+	}
+	for _, m := range localModels(findHome(), huggingFaceCache(), nil) {
+		t.Logf("%-10s %-45s %5d MB", m.Kind, m.ID, m.Size>>20)
 	}
 }
 

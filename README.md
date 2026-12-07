@@ -54,7 +54,8 @@ Model dosyalarının kendi lisansları vardır; ticari kullanımdan önce kontro
 ## Bilinmesi gerekenler
 
 - İlk analiz ve ilk dönüştürme sırasında modeller indirilir.
-- "Otomatik" yöntemde, hesabınız `pyannote/speaker-diarization-community-1` modeline erişebiliyorsa o kullanılır; erişemiyorsa yerel ses izleriyle kümeleme yapılır.
+- Ayarlar ekranı yalnız diskteki modelleri listeler: `models/`, Hugging Face önbelleği ve eklediğiniz klasörler. Yeni model için `.venv/bin/hf download <ad>`.
+- Metin çıkarma için faster-whisper, karakter ayırma için pyannote ses izi ya da diarization modeli gerekir.
 - Ayarlar `~/Library/Application Support/voicecast/settings.json` dosyasında tutulur.
 - Çok kısa replikler yanlış karaktere gidebilir. Replik listesinden karakteri değiştirebilir veya iki karakteri birleştirebilirsiniz.
 - Kayıt alırken kulaklık takın, yoksa fon sesi mikrofona girer.

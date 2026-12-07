@@ -1,19 +1,23 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import { Service, app, asProject, clock, errorText, notify, run } from "./app.svelte";
-  import { LANGUAGES, TRANSCRIBE_MODELS } from "./models";
+  import { LANGUAGES, type LocalModel } from "./models";
 
   let { oncancel, ondone }: { oncancel: (() => void) | null; ondone: () => void } = $props();
 
   let speakers = $state(0);
   let language = $state("");
-  let model = $state("large-v3-turbo");
+  let model = $state("");
+  let models = $state<LocalModel[]>([]);
 
   // Start from the saved settings, and again after the settings screen closes.
   $effect(() => {
     if (app.settingsOpen) return;
-    Service.Settings().then(
-      (s) => ([speakers, language, model] = [s.speakers, s.language, s.transcribeModel]),
+    Promise.all([Service.Settings(), Service.LocalModels()]).then(
+      ([s, found]) => {
+        [speakers, language, model] = [s.speakers, s.language, s.transcribeModel];
+        models = (found ?? []).filter((m) => m.kind === "transcribe");
+      },
       (error) => notify(errorText(error), true),
     );
   });
@@ -55,16 +59,16 @@
 
       <label for="model">Transkript modeli</label>
       <select id="model" bind:value={model}>
-        {#each TRANSCRIBE_MODELS as m (m.id)}
-          <option value={m.id}>{m.label}</option>
+        {#each models as m (m.id)}
+          <option value={m.id}>{m.name}</option>
         {/each}
-        {#if !TRANSCRIBE_MODELS.some((m) => m.id === model)}
-          <option value={model}>{model}</option>
+        {#if model && !models.some((m) => m.id === model)}
+          <option value={model}>{model} (indirilecek)</option>
         {/if}
       </select>
     </div>
     <button class="quiet" onclick={() => (app.settingsOpen = true)}>
-      <Icon name="gear-six" />Tüm model ayarları
+      <Icon name="gear-six" />Model ayarları
     </button>
 
     {#if app.project!.analyzed}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"slices"
 	"strings"
 )
 
@@ -18,26 +17,36 @@ type Settings struct {
 	Hints           string `json:"hints"` // names and terms the speech contains
 
 	// Finding the characters.
-	Method         string  `json:"method"` // auto, clustering, pyannote-community, pyannote-3.1
+	Pipeline       string  `json:"pipeline"` // a diarization pipeline; empty: compare voice prints
 	EmbeddingModel string  `json:"embeddingModel"`
 	Threshold      float64 `json:"threshold"`
 	MinSeconds     float64 `json:"minSeconds"`
 	Speakers       int     `json:"speakers"` // 0: detect
+
+	// Extra folders searched for models.
+	ModelFolders []string `json:"modelFolders"`
 }
 
 func defaultSettings() Settings {
 	return Settings{
-		TranscribeModel: "large-v3-turbo",
+		TranscribeModel: whisperNames["large-v3-turbo"],
 		BeamSize:        5,
 		VAD:             true,
-		Method:          "auto",
 		EmbeddingModel:  "pyannote/embedding",
 		Threshold:       0.8,
 		MinSeconds:      0.4,
+		ModelFolders:    []string{},
 	}
 }
 
-var methods = []string{"auto", "clustering", "pyannote-community", "pyannote-3.1"}
+// Short names that earlier versions stored, and what faster-whisper calls them.
+var whisperNames = map[string]string{
+	"base":           "Systran/faster-whisper-base",
+	"small":          "Systran/faster-whisper-small",
+	"medium":         "Systran/faster-whisper-medium",
+	"large-v3":       "Systran/faster-whisper-large-v3",
+	"large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+}
 
 // clean replaces missing or out of range values.
 func (s Settings) clean() Settings {
@@ -45,11 +54,14 @@ func (s Settings) clean() Settings {
 	if s.TranscribeModel = strings.TrimSpace(s.TranscribeModel); s.TranscribeModel == "" {
 		s.TranscribeModel = d.TranscribeModel
 	}
+	if full, ok := whisperNames[s.TranscribeModel]; ok {
+		s.TranscribeModel = full
+	}
 	if s.EmbeddingModel = strings.TrimSpace(s.EmbeddingModel); s.EmbeddingModel == "" {
 		s.EmbeddingModel = d.EmbeddingModel
 	}
-	if !slices.Contains(methods, s.Method) {
-		s.Method = d.Method
+	if s.ModelFolders == nil {
+		s.ModelFolders = []string{}
 	}
 	if s.BeamSize < 1 || s.BeamSize > 10 {
 		s.BeamSize = d.BeamSize
@@ -63,7 +75,7 @@ func (s Settings) clean() Settings {
 // diarize is the part of the settings the engine needs to find characters.
 func (s Settings) diarize() map[string]any {
 	return map[string]any{
-		"method": s.Method, "embeddingModel": s.EmbeddingModel,
+		"pipeline": s.Pipeline, "embeddingModel": s.EmbeddingModel,
 		"threshold": s.Threshold, "minSeconds": s.MinSeconds,
 	}
 }

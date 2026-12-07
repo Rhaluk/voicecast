@@ -38,14 +38,9 @@ SR = 16000
 MAX_REFERENCE_SECONDS = 60.0
 DEFAULT_EMBEDDING = "pyannote/embedding"
 
-PIPELINES = {
-    "pyannote-community": "pyannote/speaker-diarization-community-1",
-    "pyannote-3.1": "pyannote/speaker-diarization-3.1",
-}
-
 # What the app's settings screen can change.
 DIARIZE_DEFAULTS = {
-    "method": "auto",  # auto, clustering, or a key of PIPELINES
+    "pipeline": "",  # a diarization pipeline; empty means compare voice prints
     "embeddingModel": DEFAULT_EMBEDDING,
     # Cosine distance above which two groups of lines are different speakers.
     "threshold": 0.8,
@@ -117,6 +112,8 @@ def embedder(name=DEFAULT_EMBEDDING):
         source = name
         if name == DEFAULT_EMBEDDING and EMBEDDING_CHECKPOINT.exists():
             source = str(EMBEDDING_CHECKPOINT)
+        elif os.path.isdir(name):
+            source = os.path.join(name, "pytorch_model.bin")
         try:
             model = Model.from_pretrained(source)
         except Exception as error:
@@ -187,9 +184,15 @@ def separate(audio_path, out_dir):
 def transcribe(wave, language, model_name, beam_size=5, vad=True, hints=""):
     from faster_whisper import WhisperModel
 
+    def load(**extra):
+        return WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4, **extra)
+
     def build():
         try:
-            return WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4)
+            try:
+                return load(local_files_only=True)  # no network when it is already here
+            except Exception:
+                return load()
         except Exception as error:
             raise RuntimeError(f"Transkript modeli yüklenemedi ({model_name}): {error}") from error
 
@@ -280,16 +283,17 @@ def cluster_lines(wave, lines, num_speakers, options):
     return labels.tolist()
 
 
-def load_pipeline(repo):
+def load_pipeline(name):
     from pyannote.audio import Pipeline
 
     def build():
-        pipeline = Pipeline.from_pretrained(repo)
+        source = os.path.join(name, "config.yaml") if os.path.isdir(name) else name
+        pipeline = Pipeline.from_pretrained(source)
         if pipeline is None:
-            raise RuntimeError(f"Modele erişilemiyor: {repo}")
+            raise RuntimeError(f"Modele erişilemiyor: {name}")
         return pipeline
 
-    return cached(f"pipeline:{repo}", build)
+    return cached(f"pipeline:{name}", build)
 
 
 def pipeline_labels(wave, lines, num_speakers, repo):
@@ -314,24 +318,17 @@ def pipeline_labels(wave, lines, num_speakers, repo):
 
 def assign_characters(wave, lines, num_speakers, options):
     """Set characterId on every line. Returns the name of the method used."""
-    method = options["method"]
-    if method == "auto":
-        try:
-            labels = pipeline_labels(wave, lines, num_speakers, PIPELINES["pyannote-community"])
-            method = "pyannote-community"
-        except Exception as error:
-            print(f"pyannote pipeline unavailable: {error}", file=sys.stderr)
-            method = "clustering"
-    elif method in PIPELINES:
+    pipeline = options["pipeline"]
+    if pipeline:
         # Chosen by hand: fail loudly instead of quietly using something else.
         try:
-            labels = pipeline_labels(wave, lines, num_speakers, PIPELINES[method])
+            labels = pipeline_labels(wave, lines, num_speakers, pipeline)
         except Exception as error:
-            raise RuntimeError(
-                f"{PIPELINES[method]} kullanılamıyor. Hugging Face'te model koşullarını kabul edin. ({error})"
-            ) from error
-    if method == "clustering":
+            raise RuntimeError(f"Ayırma hattı kullanılamıyor ({pipeline}): {error}") from error
+        method = pipeline
+    else:
         labels = cluster_lines(wave, lines, num_speakers, options)
+        method = "clustering"
 
     # Number characters in the order they first speak.
     order = {}
@@ -448,20 +445,6 @@ def cmd_match(projectDir, audio):
     # Rank before clipping, so the order stays right when scores are near zero.
     ranked = sorted(((float(np.dot(voice, np.array(p))), cid) for cid, p in prints.items()), reverse=True)
     return {"matches": [{"characterId": cid, "score": round(min(max(s, 0.0), 1.0), 4)} for s, cid in ranked]}
-
-
-def cmd_access():
-    """Which of the gated diarization pipelines this machine can download."""
-    from huggingface_hub import HfApi
-
-    result = {}
-    for key, repo in PIPELINES.items():
-        try:
-            HfApi().auth_check(repo)
-            result[key] = True
-        except Exception:
-            result[key] = False
-    return result
 
 
 def cmd_bounds(audio):

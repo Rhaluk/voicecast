@@ -135,10 +135,32 @@ func (s *Service) SaveSettings(settings Settings) (Settings, error) {
 // DefaultSettings returns the recommended values.
 func (s *Service) DefaultSettings() Settings { return defaultSettings() }
 
-// PipelineAccess reports which gated pyannote pipelines can be downloaded.
-func (s *Service) PipelineAccess() (map[string]bool, error) {
-	access := map[string]bool{}
-	return access, s.engine.request("access", map[string]any{}, &access, nil)
+// LocalModels lists the models found on this computer.
+func (s *Service) LocalModels() []LocalModel {
+	return localModels(s.home, huggingFaceCache(), s.Settings().ModelFolders)
+}
+
+// AddModelFolder asks for a folder with a downloaded model and remembers it. It
+// returns the folder, or an empty string when the dialog is cancelled.
+func (s *Service) AddModelFolder() (string, error) {
+	folder, err := application.Get().Dialog.OpenFile().
+		SetTitle("Model klasörünü seçin").
+		CanChooseDirectories(true).CanChooseFiles(false).ShowHiddenFiles(true).
+		PromptForSingleSelection()
+	if err != nil || folder == "" {
+		return "", err
+	}
+	if len(folderModels(folder)) == 0 {
+		return "", errors.New("bu klasörde kullanılabilir bir model yok (faster-whisper ya da pyannote biçimi gerekir)")
+	}
+	settings := s.Settings()
+	if !slices.Contains(settings.ModelFolders, folder) {
+		settings.ModelFolders = append(settings.ModelFolders, folder)
+		if _, err := s.SaveSettings(settings); err != nil {
+			return "", err
+		}
+	}
+	return folder, nil
 }
 
 // Cancel stops the running engine job.
