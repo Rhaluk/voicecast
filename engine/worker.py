@@ -35,11 +35,24 @@ ROOT = Path(__file__).resolve().parent.parent
 EMBEDDING_CHECKPOINT = ROOT / "models" / "pyannote-embedding" / "pytorch_model.bin"
 SR = 16000
 
-# Cosine distance above which two groups of lines count as different speakers.
-CLUSTER_THRESHOLD = 0.70
-# Lines shorter than this give unreliable embeddings, so they do not found a cluster.
-MIN_ANCHOR_SECONDS = 1.5
 MAX_REFERENCE_SECONDS = 60.0
+DEFAULT_EMBEDDING = "pyannote/embedding"
+
+PIPELINES = {
+    "pyannote-community": "pyannote/speaker-diarization-community-1",
+    "pyannote-3.1": "pyannote/speaker-diarization-3.1",
+}
+
+# What the app's settings screen can change.
+DIARIZE_DEFAULTS = {
+    "method": "auto",  # auto, clustering, or a key of PIPELINES
+    "embeddingModel": DEFAULT_EMBEDDING,
+    # Cosine distance above which two groups of lines are different speakers.
+    "threshold": 0.8,
+    # Shorter lines cannot found a character; they join the closest one. Keep it
+    # low: in an argument most lines are short.
+    "minSeconds": 0.4,
+}
 
 VC_MODELS = {
     "openvoice": "voice_conversion_models/multilingual/multi-dataset/openvoice_v2",
@@ -96,28 +109,36 @@ def speech_regions(wave):
 # --- speaker embeddings ----------------------------------------------------
 
 
-def embedder():
+def embedder(name=DEFAULT_EMBEDDING):
     def build():
         from pyannote.audio import Model
 
-        if not EMBEDDING_CHECKPOINT.exists():
-            raise RuntimeError(f"Embedding modeli bulunamadı: {EMBEDDING_CHECKPOINT}")
-        model = Model.from_pretrained(str(EMBEDDING_CHECKPOINT))
+        # The copy downloaded into models/ wins over the Hub for the default.
+        source = name
+        if name == DEFAULT_EMBEDDING and EMBEDDING_CHECKPOINT.exists():
+            source = str(EMBEDDING_CHECKPOINT)
+        try:
+            model = Model.from_pretrained(source)
+        except Exception as error:
+            raise RuntimeError(f"Ses izi modeli yüklenemedi ({name}): {error}") from error
+        if model is None:
+            raise RuntimeError(f"Ses izi modeline erişilemiyor: {name}")
         model.eval()
         return model
 
-    return cached("embedder", build)
+    return cached(f"embedder:{name}", build)
 
 
-def embed(wave, window=3.0, hop=1.5):
+def embed(wave, model=DEFAULT_EMBEDDING, window=3.0, hop=1.5):
     """Unit length speaker embedding of a 16 kHz mono clip, averaged over windows."""
     size, step = int(window * SR), int(hop * SR)
     if len(wave) < SR:  # the model needs some context: loop very short clips
         wave = wave.repeat(int(np.ceil(SR / max(len(wave), 1))))
     starts = range(0, max(len(wave) - size, 0) + 1, step)
     chunks = [wave[s : s + size] for s in starts]
+    network = embedder(model)
     with torch.inference_mode():
-        vectors = [embedder()(c[None, None, :])[0] for c in chunks]
+        vectors = [network(c[None, None, :])[0] for c in chunks]
     vectors = torch.stack(vectors)
     vectors = vectors / vectors.norm(dim=1, keepdim=True).clamp_min(1e-8)
     mean = vectors.mean(dim=0)
@@ -163,18 +184,23 @@ def separate(audio_path, out_dir):
 # --- transcription ---------------------------------------------------------
 
 
-def transcribe(wave, language, model_name):
+def transcribe(wave, language, model_name, beam_size=5, vad=True, hints=""):
     from faster_whisper import WhisperModel
 
-    model = cached(
-        f"whisper:{model_name}",
-        lambda: WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4),
-    )
+    def build():
+        try:
+            return WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4)
+        except Exception as error:
+            raise RuntimeError(f"Transkript modeli yüklenemedi ({model_name}): {error}") from error
+
+    model = cached(f"whisper:{model_name}", build)
     segments, info = model.transcribe(
         wave.numpy(),
         language=language or None,
         word_timestamps=True,
-        vad_filter=True,
+        vad_filter=vad,
+        beam_size=beam_size,
+        hotwords=hints or None,
         condition_on_previous_text=False,
     )
     words = []
@@ -218,18 +244,18 @@ def clip(wave, start, end):
     return wave[max(int(start * SR), 0) : max(int(end * SR), 0)]
 
 
-def cluster_lines(wave, lines, num_speakers):
-    """Label every line with a speaker index, using the local embedding model."""
+def cluster_lines(wave, lines, num_speakers, options):
+    """Label every line with a speaker index by comparing voice prints."""
     from sklearn.cluster import AgglomerativeClustering
 
     vectors = []
     for index, line in enumerate(lines):
-        vectors.append(embed(clip(wave, line["start"], line["end"])))
+        vectors.append(embed(clip(wave, line["start"], line["end"]), options["embeddingModel"]))
         progress("Karakterler ayrılıyor", 0.80 + 0.15 * (index + 1) / len(lines))
     vectors = np.stack(vectors)
 
     lengths = np.array([l["end"] - l["start"] for l in lines])
-    anchors = np.where(lengths >= MIN_ANCHOR_SECONDS)[0]
+    anchors = np.where(lengths >= options["minSeconds"])[0]
     if len(anchors) < max(num_speakers, 2):
         anchors = np.arange(len(lines))
     if len(anchors) < 2:
@@ -241,7 +267,7 @@ def cluster_lines(wave, lines, num_speakers):
         )
     else:
         clustering = AgglomerativeClustering(
-            n_clusters=None, distance_threshold=CLUSTER_THRESHOLD, metric="cosine", linkage="average"
+            n_clusters=None, distance_threshold=options["threshold"], metric="cosine", linkage="average"
         )
     found = clustering.fit_predict(vectors[anchors])
 
@@ -254,27 +280,29 @@ def cluster_lines(wave, lines, num_speakers):
     return labels.tolist()
 
 
-def pyannote_labels(wave, lines, num_speakers):
-    """Use pyannote's own diarization pipeline when the account may download it."""
-    token_model = "pyannote/speaker-diarization-community-1"
-    try:
-        from pyannote.audio import Pipeline
+def load_pipeline(repo):
+    from pyannote.audio import Pipeline
 
-        pipeline = cached("diarization", lambda: Pipeline.from_pretrained(token_model))
+    def build():
+        pipeline = Pipeline.from_pretrained(repo)
         if pipeline is None:
-            return None
-        kwargs = {"num_speakers": num_speakers} if num_speakers > 0 else {}
-        output = pipeline({"waveform": wave[None], "sample_rate": SR}, **kwargs)
-        annotation = getattr(output, "speaker_diarization", output)
-        turns = [(t.start, t.end, name) for t, _, name in annotation.itertracks(yield_label=True)]
-    except Exception as error:
-        print(f"pyannote pipeline unavailable: {error}", file=sys.stderr)
-        _cache.pop("diarization", None)
-        return None
+            raise RuntimeError(f"Modele erişilemiyor: {repo}")
+        return pipeline
+
+    return cached(f"pipeline:{repo}", build)
+
+
+def pipeline_labels(wave, lines, num_speakers, repo):
+    """Label lines with one of pyannote's own diarization pipelines."""
+    pipeline = load_pipeline(repo)
+    kwargs = {"num_speakers": num_speakers} if num_speakers > 0 else {}
+    output = pipeline({"waveform": wave[None], "sample_rate": SR}, **kwargs)
+    annotation = getattr(output, "speaker_diarization", output)
+    turns = [(t.start, t.end, name) for t, _, name in annotation.itertracks(yield_label=True)]
 
     names = sorted({name for _, _, name in turns})
     if not names:
-        return None
+        raise RuntimeError("Model hiç konuşmacı bulamadı.")
     labels = []
     for line in lines:
         overlap = dict.fromkeys(names, 0.0)
@@ -284,10 +312,38 @@ def pyannote_labels(wave, lines, num_speakers):
     return labels
 
 
+def assign_characters(wave, lines, num_speakers, options):
+    """Set characterId on every line. Returns the name of the method used."""
+    method = options["method"]
+    if method == "auto":
+        try:
+            labels = pipeline_labels(wave, lines, num_speakers, PIPELINES["pyannote-community"])
+            method = "pyannote-community"
+        except Exception as error:
+            print(f"pyannote pipeline unavailable: {error}", file=sys.stderr)
+            method = "clustering"
+    elif method in PIPELINES:
+        # Chosen by hand: fail loudly instead of quietly using something else.
+        try:
+            labels = pipeline_labels(wave, lines, num_speakers, PIPELINES[method])
+        except Exception as error:
+            raise RuntimeError(
+                f"{PIPELINES[method]} kullanılamıyor. Hugging Face'te model koşullarını kabul edin. ({error})"
+            ) from error
+    if method == "clustering":
+        labels = cluster_lines(wave, lines, num_speakers, options)
+
+    # Number characters in the order they first speak.
+    order = {}
+    for line, label in zip(lines, labels):
+        line["characterId"] = order.setdefault(label, f"c{len(order) + 1}")
+    return method
+
+
 # --- character references --------------------------------------------------
 
 
-def build_references(project_dir, lines):
+def build_references(project_dir, lines, model):
     """For each character: a clean reference clip and a voice print."""
     vocals, rate = sf.read(str(project_dir / "vocals.wav"), dtype="float32", always_2d=True)
     vocals = vocals.mean(axis=1)
@@ -310,7 +366,7 @@ def build_references(project_dir, lines):
             collected += line["end"] - line["start"]
         path = ref_dir / f"{character_id}.wav"
         sf.write(str(path), np.concatenate(pieces), rate)
-        prints[character_id] = embed(torch.cat(pieces16)).tolist()
+        prints[character_id] = embed(torch.cat(pieces16), model).tolist()
         characters.append(
             {
                 "id": character_id,
@@ -319,62 +375,93 @@ def build_references(project_dir, lines):
             }
         )
 
-    (project_dir / "voiceprints.json").write_text(json.dumps(prints))
+    # Voice prints from different models cannot be compared, so record which.
+    (project_dir / "voiceprints.json").write_text(json.dumps({"model": model, "prints": prints}))
     return characters
 
 
 # --- commands --------------------------------------------------------------
 
 
-def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo"):
+def finish_characters(project_dir, lines, method, options):
+    progress("Karakter sesleri çıkarılıyor", 0.96)
+    characters = build_references(project_dir, lines, options["embeddingModel"])
+    characters.sort(key=lambda c: int(c["id"][1:]))
+    return {"method": method, "lines": lines, "characters": characters}
+
+
+def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo", beamSize=5, vad=True,
+                hints="", diarize=None):
     project_dir = Path(projectDir)
+    options = {**DIARIZE_DEFAULTS, **(diarize or {})}
 
     progress("Arka plan sesi ayrıştırılıyor", 0.05)
     separate(project_dir / "audio.wav", project_dir)
 
     progress("Konuşmalar yazıya dökülüyor", 0.45)
     wave = read_mono(project_dir / "vocals.wav")
-    words, detected = transcribe(wave, language, model)
+    words, detected = transcribe(wave, language, model, beamSize, vad, hints)
     lines = split_lines(words)
     if not lines:
         raise RuntimeError("Dosyada konuşma bulunamadı.")
+    for index, line in enumerate(lines):
+        line["id"] = f"l{index + 1}"
 
     progress("Karakterler ayrılıyor", 0.80)
-    labels = pyannote_labels(wave, lines, numSpeakers)
-    method = "pyannote-community-1"
-    if labels is None:
-        labels = cluster_lines(wave, lines, numSpeakers)
-        method = "embedding-clustering"
+    method = assign_characters(wave, lines, numSpeakers, options)
+    return {"language": detected, **finish_characters(project_dir, lines, method, options)}
 
-    # Number characters in the order they first speak.
-    order = {}
-    for index, (line, label) in enumerate(zip(lines, labels)):
-        line["id"] = f"l{index + 1}"
-        line["characterId"] = order.setdefault(label, f"c{len(order) + 1}")
 
-    progress("Karakter sesleri çıkarılıyor", 0.96)
-    characters = build_references(project_dir, lines)
-    characters.sort(key=lambda c: int(c["id"][1:]))
-    return {"language": detected, "method": method, "lines": lines, "characters": characters}
+def cmd_recluster(projectDir, lines, numSpeakers=0, diarize=None):
+    """Find the characters again, keeping the transcript."""
+    project_dir = Path(projectDir)
+    options = {**DIARIZE_DEFAULTS, **(diarize or {})}
+    progress("Karakterler ayrılıyor", 0.05)
+    wave = read_mono(project_dir / "vocals.wav")
+    method = assign_characters(wave, lines, numSpeakers, options)
+    return finish_characters(project_dir, lines, method, options)
+
+
+def voiceprints(project_dir):
+    stored = json.loads((project_dir / "voiceprints.json").read_text())
+    if "prints" in stored:
+        return stored["model"], stored["prints"]
+    return DEFAULT_EMBEDDING, stored  # written by an earlier version
 
 
 def cmd_references(projectDir, lines):
-    return {"characters": build_references(Path(projectDir), lines)}
+    project_dir = Path(projectDir)
+    model, _ = voiceprints(project_dir)
+    return {"characters": build_references(project_dir, lines, model)}
 
 
 def cmd_match(projectDir, audio):
     """Compare a recording with every character. Returns the most similar first."""
-    prints = json.loads((Path(projectDir) / "voiceprints.json").read_text())
+    model, prints = voiceprints(Path(projectDir))
     wave = read_mono(audio)
     spans = speech_regions(wave)
     if spans:
         wave = torch.cat([clip(wave, s, e) for s, e in spans])
     if len(wave) < SR // 2:
         raise RuntimeError("Kayıtta yeterli konuşma yok.")
-    voice = embed(wave)
+    voice = embed(wave, model)
     # Rank before clipping, so the order stays right when scores are near zero.
     ranked = sorted(((float(np.dot(voice, np.array(p))), cid) for cid, p in prints.items()), reverse=True)
     return {"matches": [{"characterId": cid, "score": round(min(max(s, 0.0), 1.0), 4)} for s, cid in ranked]}
+
+
+def cmd_access():
+    """Which of the gated diarization pipelines this machine can download."""
+    from huggingface_hub import HfApi
+
+    result = {}
+    for key, repo in PIPELINES.items():
+        try:
+            HfApi().auth_check(repo)
+            result[key] = True
+        except Exception:
+            result[key] = False
+    return result
 
 
 def cmd_bounds(audio):

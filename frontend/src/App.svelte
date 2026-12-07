@@ -3,6 +3,7 @@
   import { Events } from "@wailsio/runtime";
   import Home from "./lib/Home.svelte";
   import Icon from "./lib/Icon.svelte";
+  import Settings from "./lib/Settings.svelte";
   import Setup from "./lib/Setup.svelte";
   import Studio from "./lib/Studio.svelte";
   import { Service, app, asProject, errorText, notify, run } from "./lib/app.svelte";
@@ -85,11 +86,14 @@
       </div>
       <label class="row dim" title="Kaydı olmayan repliklerde orijinal ses kalır">
         <input type="checkbox" bind:checked={player.keepOriginal} onchange={() => player.refresh()} />
-        Eksik replikte orijinal
+        Eksikte orijinal
       </label>
-      <button onclick={exportAssets}><Icon name="folder-simple" />Ses ve metinleri çıkar</button>
+      <button onclick={exportAssets}><Icon name="folder-simple" />Sesleri çıkar</button>
       <button class="primary" onclick={exportDub}><Icon name="export" />Dublajı dışa aktar</button>
     {/if}
+    <button class="quiet icon" onclick={() => (app.settingsOpen = true)} title="Ayarlar" aria-label="Ayarlar">
+      <Icon name="gear-six" size={18} />
+    </button>
   </header>
 
   {#if !app.project}
@@ -102,6 +106,10 @@
     {/key}
   {/if}
 </div>
+
+{#if app.settingsOpen}
+  <Settings project={inStudio} onreanalyze={() => (reanalyzing = true)} />
+{/if}
 
 {#if app.busy}
   <div class="overlay" role="status" aria-live="polite">

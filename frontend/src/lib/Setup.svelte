@@ -1,12 +1,22 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { Service, app, asProject, clock, run } from "./app.svelte";
+  import { Service, app, asProject, clock, errorText, notify, run } from "./app.svelte";
+  import { LANGUAGES, TRANSCRIBE_MODELS } from "./models";
 
   let { oncancel, ondone }: { oncancel: (() => void) | null; ondone: () => void } = $props();
 
   let speakers = $state(0);
   let language = $state("");
   let model = $state("large-v3-turbo");
+
+  // Start from the saved settings, and again after the settings screen closes.
+  $effect(() => {
+    if (app.settingsOpen) return;
+    Service.Settings().then(
+      (s) => ([speakers, language, model] = [s.speakers, s.language, s.transcribeModel]),
+      (error) => notify(errorText(error), true),
+    );
+  });
 
   async function analyze() {
     const project = await run(
@@ -38,24 +48,24 @@
 
       <label for="language">Konuşma dili</label>
       <select id="language" bind:value={language}>
-        <option value="">Otomatik algıla</option>
-        <option value="tr">Türkçe</option>
-        <option value="en">İngilizce</option>
-        <option value="de">Almanca</option>
-        <option value="fr">Fransızca</option>
-        <option value="es">İspanyolca</option>
-        <option value="it">İtalyanca</option>
-        <option value="ja">Japonca</option>
-        <option value="ko">Korece</option>
+        {#each LANGUAGES as l (l.id)}
+          <option value={l.id}>{l.label}</option>
+        {/each}
       </select>
 
-      <label for="model">Transkript kalitesi</label>
+      <label for="model">Transkript modeli</label>
       <select id="model" bind:value={model}>
-        <option value="large-v3-turbo">En iyi (large-v3-turbo)</option>
-        <option value="medium">İyi (medium)</option>
-        <option value="small">Hızlı, hata yapar (small)</option>
+        {#each TRANSCRIBE_MODELS as m (m.id)}
+          <option value={m.id}>{m.label}</option>
+        {/each}
+        {#if !TRANSCRIBE_MODELS.some((m) => m.id === model)}
+          <option value={model}>{model}</option>
+        {/if}
       </select>
     </div>
+    <button class="quiet" onclick={() => (app.settingsOpen = true)}>
+      <Icon name="gear-six" />Tüm model ayarları
+    </button>
 
     {#if app.project!.analyzed}
       <p class="warn row"><Icon name="warning-circle" />Yeniden analiz, bu projedeki tüm kayıtları ve düzeltmeleri siler.</p>

@@ -15,10 +15,17 @@ class Player {
   clipUrl = $state("");
   clipTime = $state(0);
   clipPlaying = $state(false);
+  /** The character whose voice is heard alone, in step with the picture. */
+  solo = $state("");
+
+  private segments: { start: number; end: number }[] = [];
+  private monitorSrc = ""; // what the companion track plays outside solo
 
   video: HTMLMediaElement | null = null;
   private side = new Audio();
-  private frame = 0;
+  // A timer, not animation frames: those stop when the window is not painting,
+  // and the sound would then lose the picture.
+  private timer: ReturnType<typeof setInterval> | undefined;
   private stopAt: number | null = null;
   private clip = new Audio();
 
@@ -45,12 +52,13 @@ class Player {
       this.clip.pause();
       this.playing = true;
       this.syncSide(true);
-      this.tick();
+      clearInterval(this.timer);
+      this.timer = setInterval(this.tick, 30);
     };
     video.onpause = () => {
       this.playing = false;
       this.side.pause();
-      cancelAnimationFrame(this.frame);
+      clearInterval(this.timer);
       this.time = video.currentTime;
     };
     video.onseeked = () => {
@@ -63,8 +71,9 @@ class Player {
     this.video?.pause();
     this.side.pause();
     this.clip.pause();
-    cancelAnimationFrame(this.frame);
+    clearInterval(this.timer);
     this.video = null;
+    this.solo = "";
     this.monitor = "original";
     this.side.removeAttribute("src");
     this.clipUrl = "";
@@ -78,13 +87,69 @@ class Player {
       this.video.pause();
       return;
     }
+    if (this.solo && !this.followSolo()) return;
     this.syncSide(false);
-    this.frame = requestAnimationFrame(this.tick);
   };
+
+  /** Jumps over everyone else's lines. Returns false after the last one. */
+  private followSolo(): boolean {
+    const video = this.video!;
+    if (video.seeking) return true;
+    const next = this.segments.find((s) => video.currentTime < s.end);
+    if (!next) {
+      video.pause();
+      this.endSolo();
+      return false;
+    }
+    if (video.currentTime < next.start - 0.05) {
+      this.side.pause();
+      video.currentTime = next.start;
+    }
+    return true;
+  }
+
+  /**
+   * Plays the film from this moment with only one character's lines audible.
+   * Call it directly from a click: nothing may be awaited before play().
+   */
+  playSolo(characterId: string) {
+    const video = this.video;
+    if (!video || !app.project) return;
+    this.segments = [];
+    for (const line of app.project.lines) {
+      if (line.characterId !== characterId) continue;
+      const last = this.segments.at(-1);
+      // Close neighbours play as one stretch, without a stutter between them.
+      if (last && line.start - last.end < 0.4) last.end = line.end;
+      else this.segments.push({ start: line.start, end: line.end });
+    }
+    if (!this.segments.length) return;
+
+    this.clip.pause();
+    this.side.pause();
+    this.side.src = media("vocals.wav");
+    this.stopAt = null;
+    this.solo = characterId;
+    video.muted = true;
+
+    const next = this.segments.find((s) => video.currentTime < s.end - 0.1) ?? this.segments[0];
+    video.currentTime = Math.max(next.start, video.currentTime < next.end ? video.currentTime : 0);
+    video.play().catch((e) => notify(errorText(e), true));
+  }
+
+  /** Returns to what was audible before. */
+  endSolo() {
+    if (!this.solo) return;
+    this.solo = "";
+    this.side.pause();
+    if (this.monitorSrc) this.side.src = this.monitorSrc;
+    if (this.video) this.video.muted = this.monitor !== "original";
+  }
 
   private syncSide(force: boolean) {
     const video = this.video;
-    if (!video || this.monitor === "original") return;
+    if (!video || (this.monitor === "original" && !this.solo)) return;
+    if (video.seeking && !force) return;
     if (force || Math.abs(this.side.currentTime - video.currentTime) > 0.12) {
       this.side.currentTime = video.currentTime;
     }
@@ -93,13 +158,16 @@ class Player {
 
   async setMonitor(mode: Monitor) {
     if (!this.video || !app.project) return;
+    this.solo = "";
     this.side.pause();
     try {
       if (mode === "background") {
-        this.side.src = media("background.wav");
+        this.side.src = this.monitorSrc = media("background.wav");
       } else if (mode === "dub") {
         const file = await Service.Preview(app.project.id, this.keepOriginal);
-        this.side.src = media(file, Date.now());
+        this.side.src = this.monitorSrc = media(file, Date.now());
+      } else {
+        this.monitorSrc = "";
       }
     } catch (error) {
       notify(errorText(error), true);
@@ -143,6 +211,7 @@ class Player {
 
   async playRange(start: number, end: number | null) {
     if (!this.video) return;
+    this.endSolo();
     this.clip.pause();
     this.seek(start);
     this.stopAt = end;

@@ -33,6 +33,7 @@ circle-notch
 file-audio
 file-video
 speaker-high
+gear-six
 "
 
 list=$(printf '%s' "$ICONS" | grep . | paste -sd, -)

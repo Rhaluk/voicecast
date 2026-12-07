@@ -6,6 +6,8 @@ Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails
 
 - Videodan veya ses dosyasından arka plan sesini ayırır.
 - Karakterleri otomatik bulur, her birinin ses örneğini ve transkriptini çıkarır.
+- Tek bir karakteri videoyla senkron dinletir.
+- Transkript ve karakter ayırma modellerini, parametreleriyle birlikte Ayarlar ekranından değiştirmenizi sağlar.
 - Kaydınızın hangi karaktere ne kadar benzediğini ölçer.
 - Kaydınızı seçtiğiniz karakterin sesine dönüştürür ve repliğin üstüne yerleştirir.
 - Canlı dalga formu ve seviye uyarısıyla kayıt alır ya da dosyadan ses ekler; orijinali, kaydınızı ve sonucu ayrı ayrı dinletir.
@@ -52,7 +54,8 @@ Model dosyalarının kendi lisansları vardır; ticari kullanımdan önce kontro
 ## Bilinmesi gerekenler
 
 - İlk analiz ve ilk dönüştürme sırasında modeller indirilir.
-- Hesabınız `pyannote/speaker-diarization-community-1` modeline erişebiliyorsa karakter ayırmada o kullanılır; erişemiyorsa yerel ses izleriyle kümeleme yapılır.
+- "Otomatik" yöntemde, hesabınız `pyannote/speaker-diarization-community-1` modeline erişebiliyorsa o kullanılır; erişemiyorsa yerel ses izleriyle kümeleme yapılır.
+- Ayarlar `~/Library/Application Support/voicecast/settings.json` dosyasında tutulur.
 - Çok kısa replikler yanlış karaktere gidebilir. Replik listesinden karakteri değiştirebilir veya iki karakteri birleştirebilirsiniz.
 - Kayıt alırken kulaklık takın, yoksa fon sesi mikrofona girer.
 - Bir başkasının sesine dönüştürme yaparken o kişinin ve eserin hak sahibinin iznini alın.

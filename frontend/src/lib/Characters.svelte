@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { Service, app, apply, clock, media } from "./app.svelte";
+  import { Service, app, apply, clock } from "./app.svelte";
   import { player } from "./player.svelte";
 
   let { onreanalyze }: { onreanalyze: () => void } = $props();
@@ -32,11 +32,11 @@
       <li style:--who={c.color}>
         <button
           class="quiet icon sample"
-          onclick={() => player.playClip(media(c.reference, c.seconds))}
-          title="Sesini dinle"
-          aria-label="{c.name} sesini dinle"
+          onclick={() => (player.solo === c.id ? player.toggle() : player.playSolo(c.id))}
+          title="Videoyla birlikte yalnız bu karakteri dinle"
+          aria-label="{c.name} repliklerini videoyla dinle"
         >
-          <Icon name="play-fill" size={12} />
+          <Icon name={player.solo === c.id && player.playing ? "pause-fill" : "play-fill"} size={12} />
         </button>
         <div class="grow">
           <input
@@ -60,6 +60,10 @@
       </li>
     {/each}
   </ul>
+
+  <button class="again" onclick={() => (app.settingsOpen = true)}>
+    <Icon name="users-three" />Karakterleri yeniden ayır
+  </button>
 </aside>
 
 <style>
@@ -67,6 +71,7 @@
   .head { padding: 12px 8px 8px 14px; }
   .hint { padding: 0 14px 8px; }
   ul { margin: 0; padding: 0 8px 12px; list-style: none; overflow-y: auto; }
+  .again { margin: auto 10px 12px; flex: none; }
   li { display: flex; align-items: center; gap: 4px; padding: 8px 2px 8px 0; border-bottom: 1px solid var(--edge); }
   .sample { background: var(--who) !important; color: #11131c !important; border-radius: 50%; width: 30px; height: 30px; margin-right: 4px; }
   input { width: 100%; height: 24px; padding: 0 4px; border-color: transparent; background: transparent; font-weight: 600; }

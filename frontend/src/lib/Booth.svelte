@@ -86,6 +86,11 @@
     return () => (stale = true);
   });
 
+  // Finding the characters again can remove the chosen target.
+  $effect(() => {
+    if (target && !character(target)) target = "";
+  });
+
   async function listDevices() {
     devices = await Recorder.devices().catch(() => []);
   }

@@ -30,6 +30,7 @@ type Status struct {
 type Service struct {
 	store     store
 	engine    engine
+	settings  string // path of settings.json
 	home      string // folder that holds engine/, models/ and .venv/
 	mediaBase string
 	closeHTTP func()
@@ -76,6 +77,7 @@ func (s *Service) ServiceStartup(_ context.Context, _ application.ServiceOptions
 func (s *Service) init(dataDir, home string) error {
 	s.home = home
 	s.store.root = filepath.Join(dataDir, "projects")
+	s.settings = filepath.Join(dataDir, "settings.json")
 	if err := os.MkdirAll(s.store.root, 0o755); err != nil {
 		return err
 	}
@@ -120,6 +122,23 @@ func (s *Service) Status() Status {
 		status.Problems = append(status.Problems, "Python ortamı (.venv) yok. README'deki kurulum adımlarını çalıştırın.")
 	}
 	return status
+}
+
+// Settings returns the chosen models and their parameters.
+func (s *Service) Settings() Settings { return loadSettings(s.settings) }
+
+// SaveSettings stores them and returns the values actually kept.
+func (s *Service) SaveSettings(settings Settings) (Settings, error) {
+	return saveSettings(s.settings, settings)
+}
+
+// DefaultSettings returns the recommended values.
+func (s *Service) DefaultSettings() Settings { return defaultSettings() }
+
+// PipelineAccess reports which gated pyannote pipelines can be downloaded.
+func (s *Service) PipelineAccess() (map[string]bool, error) {
+	access := map[string]bool{}
+	return access, s.engine.request("access", map[string]any{}, &access, nil)
 }
 
 // Cancel stops the running engine job.
@@ -205,24 +224,74 @@ func (s *Service) Analyze(id string, numSpeakers int, language, model string) (*
 	if err != nil {
 		return nil, err
 	}
+	settings := s.Settings()
+	if model == "" {
+		model = settings.TranscribeModel
+	}
 	var result analysis
 	err = s.engine.request("analyze", map[string]any{
 		"projectDir": dir, "numSpeakers": numSpeakers, "language": language, "model": model,
+		"beamSize": settings.BeamSize, "vad": settings.VAD, "hints": settings.Hints,
+		"diarize": settings.diarize(),
 	}, &result, s.report)
 	if err != nil {
 		return nil, err
 	}
 	return s.store.update(id, func(p *Project) error {
-		for i := range result.Characters {
-			c := &result.Characters[i]
-			c.Name = fmt.Sprintf("Karakter %d", i+1)
-			c.Color = characterColors[i%len(characterColors)]
-		}
+		nameCharacters(result.Characters)
 		p.Language, p.Method = result.Language, result.Method
 		p.Characters, p.Lines, p.Takes = result.Characters, result.Lines, nil
 		p.Analyzed = true
 		os.RemoveAll(filepath.Join(dir, "takes"))
 		return os.MkdirAll(filepath.Join(dir, "takes"), 0o755)
+	})
+}
+
+func nameCharacters(characters []Character) {
+	for i := range characters {
+		characters[i].Name = fmt.Sprintf("Karakter %d", i+1)
+		characters[i].Color = characterColors[i%len(characterColors)]
+	}
+}
+
+// FindCharacters assigns the lines to characters again with the current
+// settings. The transcript and the takes stay; character names are reset.
+func (s *Service) FindCharacters(id string, numSpeakers int) (*Project, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return nil, err
+	}
+	var result analysis
+	err = s.engine.request("recluster", map[string]any{
+		"projectDir": dir, "lines": p.Lines, "numSpeakers": numSpeakers, "diarize": s.Settings().diarize(),
+	}, &result, s.report)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.update(id, func(p *Project) error {
+		nameCharacters(result.Characters)
+		p.Method, p.Characters = result.Method, result.Characters
+		for _, found := range result.Lines {
+			if l := p.line(found.ID); l != nil {
+				l.CharacterID = found.CharacterID
+			}
+		}
+		// Old character ids and scores no longer mean the same voices.
+		for i := range p.Takes {
+			t := &p.Takes[i]
+			t.Matches = []Match{}
+			t.TargetID = ""
+			if l := p.line(t.LineID); l != nil {
+				t.TargetID = l.CharacterID
+			} else if len(p.Characters) > 0 {
+				t.TargetID = p.Characters[0].ID
+			}
+		}
+		return nil
 	})
 }
 

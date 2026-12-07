@@ -17,6 +17,21 @@ func TestTakeFiltersFitIsClamped(t *testing.T) {
 	}
 }
 
+func TestSettingsSurviveBadValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if got := loadSettings(path); got != defaultSettings() {
+		t.Fatalf("missing file: %+v", got)
+	}
+	os.WriteFile(path, []byte(`{"transcribeModel":"medium"}`), 0o644)
+	if got := loadSettings(path); got.TranscribeModel != "medium" || !got.VAD || got.Threshold != 0.8 {
+		t.Fatalf("partial file must keep other defaults: %+v", got)
+	}
+	got, err := saveSettings(path, Settings{Method: "nonsense", BeamSize: 99, Threshold: 5})
+	if err != nil || got.Method != "auto" || got.BeamSize != 5 || got.Threshold != 1.2 {
+		t.Fatalf("bad values: %+v %v", got, err)
+	}
+}
+
 func TestRecordingGain(t *testing.T) {
 	if _, silent := recordingGain(false, -3, -10); !silent {
 		t.Error("a recording without speech must count as silent")
@@ -93,6 +108,10 @@ func TestPipeline(t *testing.T) {
 	if p, err = s.UpdateTake(p.ID, take.ID, edits); err != nil {
 		t.Fatal(err)
 	}
+	if p, err = s.FindCharacters(p.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("found again: %d characters by %s, takes kept %d", len(p.Characters), p.Method, len(p.Takes))
 	if p, err = s.SetLineCharacter(p.ID, p.Lines[1].ID, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,92 @@
+package studio
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+)
+
+// Settings choose the models used to analyze a file.
+type Settings struct {
+	// Transcription (faster-whisper).
+	TranscribeModel string `json:"transcribeModel"`
+	Language        string `json:"language"` // empty: detect
+	BeamSize        int    `json:"beamSize"`
+	VAD             bool   `json:"vad"`
+	Hints           string `json:"hints"` // names and terms the speech contains
+
+	// Finding the characters.
+	Method         string  `json:"method"` // auto, clustering, pyannote-community, pyannote-3.1
+	EmbeddingModel string  `json:"embeddingModel"`
+	Threshold      float64 `json:"threshold"`
+	MinSeconds     float64 `json:"minSeconds"`
+	Speakers       int     `json:"speakers"` // 0: detect
+}
+
+func defaultSettings() Settings {
+	return Settings{
+		TranscribeModel: "large-v3-turbo",
+		BeamSize:        5,
+		VAD:             true,
+		Method:          "auto",
+		EmbeddingModel:  "pyannote/embedding",
+		Threshold:       0.8,
+		MinSeconds:      0.4,
+	}
+}
+
+var methods = []string{"auto", "clustering", "pyannote-community", "pyannote-3.1"}
+
+// clean replaces missing or out of range values.
+func (s Settings) clean() Settings {
+	d := defaultSettings()
+	if s.TranscribeModel = strings.TrimSpace(s.TranscribeModel); s.TranscribeModel == "" {
+		s.TranscribeModel = d.TranscribeModel
+	}
+	if s.EmbeddingModel = strings.TrimSpace(s.EmbeddingModel); s.EmbeddingModel == "" {
+		s.EmbeddingModel = d.EmbeddingModel
+	}
+	if !slices.Contains(methods, s.Method) {
+		s.Method = d.Method
+	}
+	if s.BeamSize < 1 || s.BeamSize > 10 {
+		s.BeamSize = d.BeamSize
+	}
+	s.Threshold = clamp(s.Threshold, 0.3, 1.2)
+	s.MinSeconds = clamp(s.MinSeconds, 0, 3)
+	s.Speakers = int(clamp(float64(s.Speakers), 0, 30))
+	return s
+}
+
+// diarize is the part of the settings the engine needs to find characters.
+func (s Settings) diarize() map[string]any {
+	return map[string]any{
+		"method": s.Method, "embeddingModel": s.EmbeddingModel,
+		"threshold": s.Threshold, "minSeconds": s.MinSeconds,
+	}
+}
+
+func loadSettings(path string) Settings {
+	s := defaultSettings()
+	if data, err := os.ReadFile(path); err == nil {
+		// Keys missing from the file keep their default.
+		if json.Unmarshal(data, &s) != nil {
+			return defaultSettings()
+		}
+	}
+	return s.clean()
+}
+
+func saveSettings(path string, s Settings) (Settings, error) {
+	s = s.clean()
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return s, err
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return s, errors.New("ayarlar kaydedilemedi: " + err.Error())
+	}
+	return s, nil
+}

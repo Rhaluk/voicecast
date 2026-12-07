@@ -5,7 +5,7 @@
   import Icon from "./Icon.svelte";
   import Script from "./Script.svelte";
   import Waveform from "./Waveform.svelte";
-  import { app, clock, media } from "./app.svelte";
+  import { app, character, clock, media } from "./app.svelte";
   import { player } from "./player.svelte";
 
   let { onreanalyze }: { onreanalyze: () => void } = $props();
@@ -46,7 +46,7 @@
 
   function keys(event: KeyboardEvent) {
     const tag = (event.target as HTMLElement).tagName;
-    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || event.metaKey || event.ctrlKey || app.busy) return;
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || event.metaKey || event.ctrlKey || app.busy || app.settingsOpen) return;
     if (event.code === "Space") player.toggle();
     else if (event.code === "KeyR" && !event.repeat) booth.toggleRecord();
     else if (event.code === "Escape") booth.discard();
@@ -66,6 +66,13 @@
     <div class="screen" class:audio={!app.project!.video}>
       <!-- svelte-ignore a11y_media_has_caption -->
       <video bind:this={screen} src={media(app.project!.video || "audio.wav")} playsinline preload="auto" onclick={() => player.toggle()}></video>
+      {#if player.solo}
+        <button class="solo" onclick={() => { player.pause(); player.endSolo(); }}>
+          <span class="dot" style:background={character(player.solo)?.color}></span>
+          Yalnız {character(player.solo)?.name} duyuluyor
+          <Icon name="x" />
+        </button>
+      {/if}
       {#if !app.project!.video}
         <div class="wave"><Waveform url={media("audio.wav")} height={90} color="#f5b942" /></div>
       {/if}
@@ -104,5 +111,7 @@
   video { width: 100%; height: 100%; object-fit: contain; display: block; }
   .audio video { display: none; }
   .wave { padding: 14px 16px; }
+  .solo { position: absolute; top: 8px; left: 8px; background: rgba(27, 30, 43, 0.9); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; }
   .time { font-family: var(--narrow); font-size: 15px; }
 </style>
