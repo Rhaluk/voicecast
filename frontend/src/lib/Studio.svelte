@@ -3,7 +3,6 @@
   import Booth from "./Booth.svelte";
   import Characters from "./Characters.svelte";
   import Icon from "./Icon.svelte";
-  import Rythmo from "./Rythmo.svelte";
   import Script from "./Script.svelte";
   import Waveform from "./Waveform.svelte";
   import { app, clock, media } from "./app.svelte";
@@ -90,7 +89,6 @@
       <span class="num time">{clock(player.time)} / {clock(app.project!.duration)}</span>
     </div>
 
-    <Rythmo {selected} onselect={select} />
     <Script {selected} onselect={select} />
   </main>
 

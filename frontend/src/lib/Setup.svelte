@@ -6,7 +6,7 @@
 
   let speakers = $state(0);
   let language = $state("");
-  let model = $state("small");
+  let model = $state("large-v3-turbo");
 
   async function analyze() {
     const project = await run(
@@ -51,10 +51,9 @@
 
       <label for="model">Transkript kalitesi</label>
       <select id="model" bind:value={model}>
-        <option value="base">Hızlı (base)</option>
-        <option value="small">Dengeli (small)</option>
-        <option value="medium">İyi (medium)</option>
         <option value="large-v3-turbo">En iyi (large-v3-turbo)</option>
+        <option value="medium">İyi (medium)</option>
+        <option value="small">Hızlı, hata yapar (small)</option>
       </select>
     </div>
 

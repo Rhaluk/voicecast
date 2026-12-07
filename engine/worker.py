@@ -326,7 +326,7 @@ def build_references(project_dir, lines):
 # --- commands --------------------------------------------------------------
 
 
-def cmd_analyze(projectDir, numSpeakers=0, language="", model="small"):
+def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo"):
     project_dir = Path(projectDir)
 
     progress("Arka plan sesi ayrıştırılıyor", 0.05)

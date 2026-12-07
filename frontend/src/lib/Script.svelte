@@ -1,4 +1,5 @@
 <script lang="ts">
+  // The transcript as plain text. Controls appear only on the selected line.
   import Icon from "./Icon.svelte";
   import { Service, app, apply, character, clock } from "./app.svelte";
   import { player } from "./player.svelte";
@@ -37,48 +38,54 @@
 </script>
 
 <div class="script" bind:this={list}>
-  {#each app.project!.lines as line (line.id)}
-    <div class="line" class:selected={line.id === selected} data-line={line.id}>
-      <button class="quiet time num" onclick={() => { onselect(line.id); player.playRange(line.start, line.end); }} title="Bu repliği oynat">
-        <Icon name="play-fill" size={10} />{clock(line.start)}
-      </button>
+  {#each app.project!.lines as line, i (line.id)}
+    {@const who = character(line.characterId)}
+    {@const turn = app.project!.lines[i - 1]?.characterId !== line.characterId}
+    <div class="line" class:turn class:selected={line.id === selected} data-line={line.id}>
+      <span class="time num">{clock(line.start)}</span>
 
-      <select
-        class="who"
-        style:--who={character(line.characterId)?.color}
-        value={line.characterId}
-        onchange={(e) => reassign(line.id, e.currentTarget.value)}
-        aria-label="Repliğin karakteri"
-      >
-        {#each app.project!.characters as c (c.id)}
-          <option value={c.id}>{c.name}</option>
-        {/each}
-        <option value="new">Yeni karakter</option>
-      </select>
+      <div class="grow">
+        {#if turn}
+          <strong style:color={who?.color}>{who?.name}</strong>
+        {/if}
 
-      {#if editing === line.id}
-        <!-- svelte-ignore a11y_autofocus -->
-        <textarea
-          class="grow"
-          rows="2"
-          autofocus
-          bind:value={draft}
-          onblur={save}
-          onkeydown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); }
-            if (e.key === "Escape") editing = "";
-          }}
-        ></textarea>
-      {:else}
-        <button class="quiet grow text" onclick={() => onselect(line.id)} ondblclick={() => edit(line.id, line.text)}>
-          {line.text}
-        </button>
-        <button class="quiet icon" onclick={() => edit(line.id, line.text)} aria-label="Metni düzelt" title="Metni düzelt">
-          <Icon name="pencil-simple" />
-        </button>
-      {/if}
+        {#if editing === line.id}
+          <!-- svelte-ignore a11y_autofocus -->
+          <textarea
+            rows="2"
+            autofocus
+            bind:value={draft}
+            onblur={save}
+            onkeydown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); }
+              if (e.key === "Escape") editing = "";
+            }}
+          ></textarea>
+        {:else}
+          <button class="text" onclick={() => onselect(line.id)} ondblclick={() => edit(line.id, line.text)}>
+            {line.text}
+          </button>
+        {/if}
 
-      <span class="state" title={line.takeId ? "Dublaj kaydı var" : "Henüz kayıt yok"}>
+        {#if line.id === selected && editing !== line.id}
+          <div class="row tools">
+            <button class="quiet" onclick={() => player.playRange(line.start, line.end)}>
+              <Icon name="play-fill" size={11} />Dinle
+            </button>
+            <button class="quiet" onclick={() => edit(line.id, line.text)}>
+              <Icon name="pencil-simple" />Düzelt
+            </button>
+            <select value={line.characterId} onchange={(e) => reassign(line.id, e.currentTarget.value)} aria-label="Repliğin karakteri">
+              {#each app.project!.characters as c (c.id)}
+                <option value={c.id}>{c.name}</option>
+              {/each}
+              <option value="new">Yeni karakter</option>
+            </select>
+          </div>
+        {/if}
+      </div>
+
+      <span class="state" title={line.takeId ? "Dublaj kaydı var" : undefined}>
         {#if line.takeId}<Icon name="check" />{/if}
       </span>
     </div>
@@ -86,19 +93,30 @@
 </div>
 
 <style>
-  .script { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--edge); }
-  .line { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-bottom: 1px solid var(--edge); }
-  .line.selected { background: var(--panel); box-shadow: inset 3px 0 0 var(--lamp); }
-  .time { width: 84px; flex: none; justify-content: flex-start; font-family: var(--narrow); font-size: 14px; }
-  .who { width: 128px; flex: none; height: 28px; border-left: 4px solid var(--who); }
+  .script { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; }
+  .line { display: flex; gap: 14px; padding: 2px 10px; border-radius: 8px; }
+  .line.turn { margin-top: 10px; }
+  .line.selected { background: var(--panel); }
+  .time { width: 52px; flex: none; padding-top: 3px; color: var(--dim); font-size: 12px; }
+  .line.turn .time { padding-top: 1px; }
+  strong { display: block; font-size: 12px; }
   .text {
+    display: block;
+    width: 100%;
     height: auto;
-    min-height: 32px;
-    padding: 5px 8px;
-    justify-content: flex-start;
+    padding: 1px 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    font-size: 15px;
+    line-height: 1.55;
     text-align: left;
     white-space: normal;
-    color: var(--ink) !important;
   }
-  .state { width: 16px; flex: none; color: #4fd69c; }
+  textarea { width: 100%; font-size: 15px; }
+  .tools { padding: 4px 0 6px; gap: 4px; }
+  .tools button { height: 26px; padding: 0 8px; font-size: 12px; }
+  .tools button:first-child { margin-left: -8px; }
+  .tools select { height: 26px; font-size: 12px; margin-left: auto; }
+  .state { width: 16px; flex: none; padding-top: 3px; color: #4fd69c; }
 </style>
