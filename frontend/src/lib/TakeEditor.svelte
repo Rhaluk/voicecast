@@ -50,18 +50,11 @@
 
 <section>
   <div class="row">
-    <Icon name="sliders-horizontal" />
-    <h2 class="grow">Kayıt ayarları</h2>
+    <span class="grow dim">Kesilen kısımlar koyu görünür.</span>
     <button class="quiet" onclick={reset}>Sıfırla</button>
   </div>
 
   <Waveform url={media(source, take.revision)} trimStart={edits.trimStart} trimEnd={edits.trimEnd} />
-
-  <div class="row">
-    <button class="grow" onclick={() => player.playClip(media(take.raw, take.revision))}>Ham</button>
-    <button class="grow" disabled={!take.converted} onclick={() => player.playClip(media(take.converted, take.revision))}>Dönüşmüş</button>
-    <button class="grow" onclick={() => player.playClip(media(take.rendered, take.revision))}>Son hali</button>
-  </div>
 
   <div class="row">
     <select class="grow" bind:value={target} aria-label="Dönüştürülecek karakter">

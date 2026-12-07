@@ -6,11 +6,18 @@
     trimEnd = 0,
     height = 56,
     color = "#9ba1bc",
-  }: { url: string; trimStart?: number; trimEnd?: number; height?: number; color?: string } = $props();
+    duration = $bindable(0),
+  }: {
+    url: string;
+    trimStart?: number;
+    trimEnd?: number;
+    height?: number;
+    color?: string;
+    duration?: number;
+  } = $props();
 
   let canvas: HTMLCanvasElement;
   let peaks = $state<number[]>([]);
-  let duration = $state(0);
 
   $effect(() => {
     const source = url;

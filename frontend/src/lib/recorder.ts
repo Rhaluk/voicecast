@@ -6,15 +6,29 @@ export class Recorder {
   private chunks: Blob[] = [];
   private frame = 0;
 
-  async start(onLevel: (level: number) => void) {
+  /** Input devices. Their names are known only after the microphone was allowed. */
+  static async devices(): Promise<MediaDeviceInfo[]> {
+    const all = (await navigator.mediaDevices?.enumerateDevices()) ?? [];
+    return all.filter((d) => d.kind === "audioinput" && d.deviceId && d.label);
+  }
+
+  async start(options: { deviceId: string; autoGain: boolean }, onLevel: (level: number) => void) {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error("Bu pencerede mikrofon kullanılamıyor.");
     }
     this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: options.autoGain,
+        ...(options.deviceId ? { deviceId: { ideal: options.deviceId } } : {}),
+      },
     });
 
     this.context = new AudioContext();
+    // Not awaited: without a user action WebKit may never settle this, and the
+    // meter is not worth holding up the recording for.
+    this.context.resume().catch(() => {});
     const analyser = this.context.createAnalyser();
     analyser.fftSize = 1024;
     this.context.createMediaStreamSource(this.stream).connect(analyser);

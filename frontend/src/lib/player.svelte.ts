@@ -11,6 +11,10 @@ class Player {
   playing = $state(false);
   monitor = $state<Monitor>("original");
   keepOriginal = $state(true);
+  // The single file player: takes, character samples, original lines.
+  clipUrl = $state("");
+  clipTime = $state(0);
+  clipPlaying = $state(false);
 
   video: HTMLMediaElement | null = null;
   private side = new Audio();
@@ -18,10 +22,27 @@ class Player {
   private stopAt: number | null = null;
   private clip = new Audio();
 
+  constructor() {
+    this.clip.onplay = () => {
+      this.clipPlaying = true;
+      this.clipTick();
+    };
+    this.clip.onpause = this.clip.onended = () => {
+      this.clipPlaying = false;
+      this.clipTime = this.clip.currentTime;
+    };
+  }
+
+  private clipTick = () => {
+    this.clipTime = this.clip.currentTime;
+    if (!this.clip.paused) requestAnimationFrame(this.clipTick);
+  };
+
   attach(video: HTMLMediaElement) {
     this.video = video;
     this.time = 0;
     video.onplay = () => {
+      this.clip.pause();
       this.playing = true;
       this.syncSide(true);
       this.tick();
@@ -46,6 +67,7 @@ class Player {
     this.video = null;
     this.monitor = "original";
     this.side.removeAttribute("src");
+    this.clipUrl = "";
   }
 
   private tick = () => {
@@ -132,11 +154,42 @@ class Player {
     this.video?.pause();
   }
 
-  /** Plays a single file, such as a take or a character sample. */
+  private load(url: string) {
+    if (this.clipUrl === url) return;
+    this.clip.src = url;
+    this.clipUrl = url;
+    this.clipTime = 0;
+  }
+
+  /** Plays a single file from the start. */
   playClip(url: string) {
     this.pause();
-    this.clip.src = url;
+    this.load(url);
+    this.clip.currentTime = 0;
     this.clip.play().catch((e) => notify(errorText(e), true));
+  }
+
+  toggleClip(url: string) {
+    if (this.clipUrl === url && !this.clip.paused) return this.clip.pause();
+    this.pause();
+    this.load(url);
+    this.clip.play().catch((e) => notify(errorText(e), true));
+  }
+
+  seekClip(url: string, time: number) {
+    this.load(url);
+    this.clip.currentTime = time;
+    this.clipTime = time;
+  }
+
+  stopClip() {
+    this.clip.pause();
+  }
+
+  /** Silences the picture and its companion track, for recording in silence. */
+  mute(silent: boolean) {
+    this.side.muted = silent;
+    if (this.video) this.video.muted = silent || this.monitor !== "original";
   }
 }
 

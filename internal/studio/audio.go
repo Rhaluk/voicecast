@@ -120,6 +120,18 @@ func num(v float64) string { return strconv.FormatFloat(v, 'f', 4, 64) }
 
 func clamp(v, low, high float64) float64 { return math.Max(low, math.Min(high, v)) }
 
+// recordingGain judges a new recording from its levels in dBFS. silent means
+// there is nothing usable in it; otherwise gain is how much to raise a quiet one.
+func recordingGain(speech bool, peak, loud float64) (gain float64, silent bool) {
+	if !speech || loud < -55 {
+		return 0, true
+	}
+	if peak < -9 {
+		gain = math.Min(30, -3-peak)
+	}
+	return gain, false
+}
+
 // takeFilters builds the ffmpeg filter chain for a take. lineLength is zero for
 // takes that do not belong to a line.
 func takeFilters(e Edits, rawLength, lineLength float64) string {

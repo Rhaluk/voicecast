@@ -49,6 +49,7 @@
     if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || event.metaKey || event.ctrlKey || app.busy) return;
     if (event.code === "Space") player.toggle();
     else if (event.code === "KeyR" && !event.repeat) booth.toggleRecord();
+    else if (event.code === "Escape") booth.discard();
     else if (event.code === "ArrowUp") step(-1);
     else if (event.code === "ArrowDown") step(1);
     else return;
@@ -96,7 +97,7 @@
 </div>
 
 <style>
-  .studio { display: grid; grid-template-columns: 236px minmax(0, 1fr) 344px; min-height: 0; flex: 1; }
+  .studio { display: grid; grid-template-columns: 220px minmax(0, 1fr) 408px; min-height: 0; flex: 1; }
   main { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 12px; }
   .screen { position: relative; flex: none; height: 38%; min-height: 160px; border-radius: 10px; overflow: hidden; background: #000; }
   .screen.audio { height: 120px; min-height: 120px; background: var(--panel); }

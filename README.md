@@ -8,6 +8,7 @@ Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails
 - Karakterleri otomatik bulur, her birinin ses örneğini ve transkriptini çıkarır.
 - Kaydınızın hangi karaktere ne kadar benzediğini ölçer.
 - Kaydınızı seçtiğiniz karakterin sesine dönüştürür ve repliğin üstüne yerleştirir.
+- Canlı dalga formu ve seviye uyarısıyla kayıt alır ya da dosyadan ses ekler; orijinali, kaydınızı ve sonucu ayrı ayrı dinletir.
 - Kayıtları elle düzenlemenizi sağlar: kırpma, kaydırma, düzey, perde, hız, yankı, gürültü azaltma, kompresör.
 - Dublajlı videoyu, ayrılmış sesleri ve SRT/TXT transkripti dışa aktarır.
 

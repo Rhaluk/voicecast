@@ -396,6 +396,9 @@ func (s *Service) SaveRecording(id, lineID, targetID string, data []byte, auto b
 		Start    float64 `json:"start"`
 		End      float64 `json:"end"`
 		Duration float64 `json:"duration"`
+		Speech   bool    `json:"speech"`
+		Peak     float64 `json:"peak"`
+		Loud     float64 `json:"loud"`
 	}
 	s.report("Kayıt inceleniyor", 0.1)
 	if err := s.engine.request("bounds", map[string]any{"audio": filepath.Join(dir, t.Raw)}, &bounds, nil); err != nil {
@@ -405,7 +408,26 @@ func (s *Service) SaveRecording(id, lineID, targetID string, data []byte, auto b
 	t.Edits.TrimStart = max(0, bounds.Start-0.05)
 	t.Edits.TrimEnd = max(0, bounds.Duration-bounds.End-0.1)
 
-	if p.Analyzed {
+	gain, silent := recordingGain(bounds.Speech, bounds.Peak, bounds.Loud)
+	if silent {
+		// Matching or converting noise would only produce nonsense.
+		t.Warning = "Kayıtta konuşma duyulmuyor. Doğru mikrofonun seçili olduğunu kontrol edin."
+		t.Edits.TrimStart, t.Edits.TrimEnd, t.Edits.Normalize = 0, 0, false
+		auto = false
+	} else if gain > 0 {
+		louder := filepath.Join(dir, "takes", t.ID+".gain.wav")
+		if err := ffmpeg("-i", filepath.Join(dir, t.Raw), "-af", "volume="+num(gain)+"dB", louder); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(louder, filepath.Join(dir, t.Raw)); err != nil {
+			return nil, err
+		}
+		if gain > 12 {
+			t.Warning = fmt.Sprintf("Kayıt çok kısıktı, %.0f dB yükseltildi. Daha temiz ses için mikrofona yaklaşın.", gain)
+		}
+	}
+
+	if p.Analyzed && !silent {
 		s.report("Karakterlerle karşılaştırılıyor", 0.15)
 		var matched struct {
 			Matches []Match `json:"matches"`
@@ -431,7 +453,7 @@ func (s *Service) SaveRecording(id, lineID, targetID string, data []byte, auto b
 		t.Edits.FitLine = lineID != ""
 		// A failed conversion must not cost the user the recording.
 		if err := s.convert(dir, p, &t, targetID, vcEngine); err != nil {
-			t.Warning = "Ses dönüştürülemedi: " + err.Error()
+			t.Warning = strings.TrimSpace(t.Warning + " Ses dönüştürülemedi: " + err.Error())
 		}
 	}
 	if err := renderTake(dir, &t, lineLength(p, lineID)); err != nil {
@@ -440,11 +462,55 @@ func (s *Service) SaveRecording(id, lineID, targetID string, data []byte, auto b
 
 	return s.store.update(id, func(p *Project) error {
 		p.Takes = append(p.Takes, t)
-		if l := p.line(lineID); l != nil {
+		// A silent take must not replace the original voice on the line.
+		if l := p.line(lineID); l != nil && !silent {
 			l.TakeID = t.ID
 		}
 		return nil
 	})
+}
+
+// PickAudio shows the dialog for adding a ready made recording.
+func (s *Service) PickAudio() (string, error) {
+	return application.Get().Dialog.OpenFile().
+		SetTitle("Ses dosyası seçin").
+		AddFilter("Ses", "*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.mp4;*.mov").
+		PromptForSingleSelection()
+}
+
+// AddTakeFromFile treats a file from disk like a recording.
+func (s *Service) AddTakeFromFile(id, lineID, targetID, path string, auto bool, vcEngine string) (*Project, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("dosya okunamadı: %w", err)
+	}
+	return s.SaveRecording(id, lineID, targetID, data, auto, vcEngine)
+}
+
+// LineClip cuts the original voice of a line, so it can be heard on its own.
+// It returns the file name inside the project.
+func (s *Service) LineClip(id, lineID string) (string, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return "", err
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return "", err
+	}
+	l := p.line(lineID)
+	if l == nil {
+		return "", errors.New("satır bulunamadı")
+	}
+	name := fmt.Sprintf("clips/%d-%d.wav", int(l.Start*1000), int(l.End*1000))
+	out := filepath.Join(dir, name)
+	if _, err := os.Stat(out); err == nil {
+		return name, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return "", err
+	}
+	return name, ffmpeg("-i", filepath.Join(dir, "vocals.wav"), "-ss", num(l.Start), "-to", num(l.End), "-ac", "1", out)
 }
 
 // changeTake applies a change to a copy of the take, renders it and saves.

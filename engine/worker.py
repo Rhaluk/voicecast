@@ -372,22 +372,29 @@ def cmd_match(projectDir, audio):
     if len(wave) < SR // 2:
         raise RuntimeError("Kayıtta yeterli konuşma yok.")
     voice = embed(wave)
-    scores = [
-        {"characterId": cid, "score": round(float(np.clip(np.dot(voice, np.array(p)), 0, 1)), 4)}
-        for cid, p in prints.items()
-    ]
-    scores.sort(key=lambda s: s["score"], reverse=True)
-    return {"matches": scores}
+    # Rank before clipping, so the order stays right when scores are near zero.
+    ranked = sorted(((float(np.dot(voice, np.array(p))), cid) for cid, p in prints.items()), reverse=True)
+    return {"matches": [{"characterId": cid, "score": round(min(max(s, 0.0), 1.0), 4)} for s, cid in ranked]}
 
 
 def cmd_bounds(audio):
-    """Where speech starts and ends in a recording."""
+    """Where speech starts and ends in a recording, and how loud it is (dBFS)."""
     wave = read_mono(audio)
     spans = speech_regions(wave)
-    duration = len(wave) / SR
-    if not spans:
-        return {"start": 0.0, "end": duration, "duration": duration}
-    return {"start": spans[0][0], "end": min(spans[-1][1], duration), "duration": duration}
+    samples = wave.numpy()
+    duration = len(samples) / SR
+    frame = SR // 10
+    rms = [np.sqrt(np.mean(samples[i : i + frame] ** 2)) for i in range(0, max(len(samples) - frame, 1), frame)]
+    decibels = lambda v: float(20 * np.log10(max(float(v), 1e-6)))
+    return {
+        "start": spans[0][0] if spans else 0.0,
+        "end": min(spans[-1][1], duration) if spans else duration,
+        "duration": duration,
+        "speech": bool(spans),
+        "peak": decibels(np.abs(samples).max(initial=0)),
+        # The level of the louder parts, which pauses do not drag down.
+        "loud": decibels(np.percentile(rms, 90)) if rms else -120.0,
+    }
 
 
 def cmd_convert(source, reference, output, engine="openvoice"):

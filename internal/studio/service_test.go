@@ -17,6 +17,21 @@ func TestTakeFiltersFitIsClamped(t *testing.T) {
 	}
 }
 
+func TestRecordingGain(t *testing.T) {
+	if _, silent := recordingGain(false, -3, -10); !silent {
+		t.Error("a recording without speech must count as silent")
+	}
+	if _, silent := recordingGain(true, -40, -62); !silent {
+		t.Error("barely audible noise must count as silent")
+	}
+	if gain, silent := recordingGain(true, -21, -43); silent || gain != 18 {
+		t.Errorf("quiet speech: gain %v silent %v, want 18 false", gain, silent)
+	}
+	if gain, _ := recordingGain(true, -3, -16); gain != 0 {
+		t.Errorf("healthy level must be left alone, got %v", gain)
+	}
+}
+
 func TestMediaHandlerStaysInsideRoot(t *testing.T) {
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "ok.txt"), []byte("ok"), 0o644)
