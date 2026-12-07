@@ -1,11 +1,13 @@
 package studio
 
 import (
+	"cmp"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -155,6 +157,48 @@ func TestPipeline(t *testing.T) {
 	added := p.Lines[1].CharacterID
 	if p, err = s.MergeCharacters(p.ID, added, p.Lines[0].CharacterID); err != nil {
 		t.Fatal(err)
+	}
+
+	// Lines entered by hand: add, move, delete.
+	count, characters := len(p.Lines), len(p.Characters)
+	if p, err = s.SaveLine(p.ID, Line{Start: 0.05, End: 0.6, Text: " elle "}); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(p.Lines, func(l Line) bool { return l.Text == "elle" })
+	if i < 0 || len(p.Lines) != count+1 || len(p.Characters) != characters+1 {
+		t.Fatalf("line not added: %d lines, %d characters", len(p.Lines), len(p.Characters))
+	}
+	if !slices.IsSortedFunc(p.Lines, func(a, b Line) int { return cmp.Compare(a.Start, b.Start) }) {
+		t.Fatal("lines out of order")
+	}
+	manual := p.Lines[i]
+	if c := p.character(manual.CharacterID); c == nil || c.Reference == "" {
+		t.Fatalf("new character has no voice: %+v", c)
+	}
+	if _, err = s.SaveLine(p.ID, Line{ID: manual.ID, CharacterID: manual.CharacterID, Start: 2, End: 2.05}); err == nil {
+		t.Fatal("too short a range must be refused")
+	}
+	dubbed := p.line(take.LineID)
+	moved := *dubbed
+	moved.End += 0.8
+	before := p.take(take.ID).Revision
+	if p, err = s.SaveLine(p.ID, moved); err != nil {
+		t.Fatal(err)
+	}
+	if after := p.take(take.ID); after.Revision <= before || p.line(moved.ID).TakeID != take.ID {
+		t.Fatalf("take not fitted to the new range: %+v", after)
+	}
+	if p, err = s.DeleteLine(p.ID, manual.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Lines) != count || len(p.Characters) != characters {
+		t.Fatalf("delete left %d lines, %d characters", len(p.Lines), len(p.Characters))
+	}
+	if p, err = s.DeleteLine(p.ID, moved.ID); err != nil {
+		t.Fatal(err)
+	}
+	if free := p.take(take.ID); free == nil || free.LineID != "" || free.Edits.FitLine {
+		t.Fatalf("recording of a deleted line must stay as a free take: %+v", free)
 	}
 
 	out := filepath.Join(t.TempDir(), "dub.mp4")

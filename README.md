@@ -6,6 +6,7 @@ Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails
 
 - Videodan veya ses dosyasından arka plan sesini ayırır.
 - Karakterleri otomatik bulur, her birinin ses örneğini ve transkriptini çıkarır.
+- Hatalı yerleri elle düzeltmenizi sağlar: replik aralığı, karakteri ve metni değiştirilir, yeni replik eklenir veya silinir. Silinen repliğin kayıtları "Ses testi" bölümünde kalır.
 - Tek bir karakteri videoyla senkron dinletir.
 - Transkript ve karakter ayırma modellerini, parametreleriyle birlikte Ayarlar ekranından değiştirmenizi sağlar.
 - Kaydınızın hangi karaktere ne kadar benzediğini ölçer.

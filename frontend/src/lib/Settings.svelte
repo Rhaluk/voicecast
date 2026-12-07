@@ -176,7 +176,7 @@
             <button class="grow" onclick={reanalyze}><Icon name="waveform" />Baştan analiz et</button>
             <button class="grow" onclick={findCharacters}><Icon name="users-three" />Karakterleri yeniden ayır</button>
           </div>
-          <p class="dim">Yeniden ayırma metni ve kayıtları korur, karakter adlarını sıfırlar.</p>
+          <p class="dim">Yeniden ayırma metni, aralıkları ve kayıtları korur; karakter atamalarını ve adlarını sıfırlar.</p>
         {/if}
         <button class="primary" onclick={async () => (await save()) && close()}>Kaydet</button>
       </footer>

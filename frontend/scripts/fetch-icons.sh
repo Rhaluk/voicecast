@@ -34,6 +34,7 @@ file-audio
 file-video
 speaker-high
 gear-six
+plus
 "
 
 list=$(printf '%s' "$ICONS" | grep . | paste -sd, -)

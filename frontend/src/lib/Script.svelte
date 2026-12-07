@@ -1,32 +1,34 @@
 <script lang="ts">
   // The transcript as plain text. Controls appear only on the selected line.
+  import type { Line } from "../../bindings/voicecast/internal/studio";
   import Icon from "./Icon.svelte";
+  import LineEditor from "./LineEditor.svelte";
   import { Service, app, apply, character, clock } from "./app.svelte";
   import { player } from "./player.svelte";
 
-  let { selected, onselect }: { selected: string; onselect: (id: string) => void } = $props();
+  // draft: the line open in the editor; its id is empty while it is new.
+  let {
+    selected,
+    onselect,
+    draft = $bindable(),
+  }: { selected: string; onselect: (id: string) => void; draft: Line | null } = $props();
 
-  let editing = $state("");
-  let draft = $state("");
   let list: HTMLElement;
 
   $effect(() => {
     list?.querySelector(`[data-line="${selected}"]`)?.scrollIntoView({ block: "nearest" });
   });
 
-  function edit(id: string, text: string) {
-    editing = id;
-    draft = text;
-  }
+  // A new line is edited where it will land.
+  const insertAt = $derived.by(() => {
+    if (!draft || draft.id) return -1;
+    const index = app.project!.lines.findIndex((l) => l.start > draft!.start);
+    return index < 0 ? app.project!.lines.length : index;
+  });
 
-  async function save() {
-    const id = editing;
-    if (!id) return;
-    editing = "";
-    const line = app.project!.lines.find((l) => l.id === id);
-    if (line && draft.trim() !== line.text) {
-      await apply("Metin kaydediliyor", () => Service.SetLineText(app.project!.id, id, draft));
-    }
+  function close(id?: string) {
+    draft = null;
+    if (id !== undefined) onselect(id);
   }
 
   async function reassign(lineId: string, value: string) {
@@ -37,10 +39,20 @@
   }
 </script>
 
+{#snippet editor()}
+  {#key draft}
+    <LineEditor line={draft!} onclose={close} />
+  {/key}
+{/snippet}
+
 <div class="script" bind:this={list}>
   {#each app.project!.lines as line, i (line.id)}
     {@const who = character(line.characterId)}
     {@const turn = app.project!.lines[i - 1]?.characterId !== line.characterId}
+    {#if insertAt === i}{@render editor()}{/if}
+    {#if draft?.id === line.id}
+      {@render editor()}
+    {:else}
     <div class="line" class:turn class:selected={line.id === selected} data-line={line.id}>
       <span class="time num">{clock(line.start)}</span>
 
@@ -49,30 +61,16 @@
           <strong style:color={who?.color}>{who?.name}</strong>
         {/if}
 
-        {#if editing === line.id}
-          <!-- svelte-ignore a11y_autofocus -->
-          <textarea
-            rows="2"
-            autofocus
-            bind:value={draft}
-            onblur={save}
-            onkeydown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); }
-              if (e.key === "Escape") editing = "";
-            }}
-          ></textarea>
-        {:else}
-          <button class="text" onclick={() => onselect(line.id)} ondblclick={() => edit(line.id, line.text)}>
-            {line.text}
-          </button>
-        {/if}
+        <button class="text" onclick={() => onselect(line.id)} ondblclick={() => (draft = { ...line })}>
+          {line.text || "(metin yok)"}
+        </button>
 
-        {#if line.id === selected && editing !== line.id}
+        {#if line.id === selected}
           <div class="row tools">
             <button class="quiet" onclick={() => player.playRange(line.start, line.end)}>
               <Icon name="play-fill" size={11} />Dinle
             </button>
-            <button class="quiet" onclick={() => edit(line.id, line.text)}>
+            <button class="quiet" onclick={() => (draft = { ...line })}>
               <Icon name="pencil-simple" />Düzelt
             </button>
             <select value={line.characterId} onchange={(e) => reassign(line.id, e.currentTarget.value)} aria-label="Repliğin karakteri">
@@ -89,7 +87,9 @@
         {#if line.takeId}<Icon name="check" />{/if}
       </span>
     </div>
+    {/if}
   {/each}
+  {#if insertAt === app.project!.lines.length}{@render editor()}{/if}
 </div>
 
 <style>
@@ -113,7 +113,6 @@
     text-align: left;
     white-space: normal;
   }
-  textarea { width: 100%; font-size: 15px; }
   .tools { padding: 4px 0 6px; gap: 4px; }
   .tools button { height: 26px; padding: 0 8px; font-size: 12px; }
   .tools button:first-child { margin-left: -8px; }

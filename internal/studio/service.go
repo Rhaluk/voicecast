@@ -331,18 +331,6 @@ func (s *Service) RenameCharacter(id, characterID, name string) (*Project, error
 	})
 }
 
-// SetLineText corrects the transcript of a line.
-func (s *Service) SetLineText(id, lineID, text string) (*Project, error) {
-	return s.store.update(id, func(p *Project) error {
-		l := p.line(lineID)
-		if l == nil {
-			return errors.New("satır bulunamadı")
-		}
-		l.Text = strings.TrimSpace(text)
-		return nil
-	})
-}
-
 // SetLineCharacter moves a line to another character. An empty characterID
 // creates a new character for it.
 func (s *Service) SetLineCharacter(id, lineID, characterID string) (*Project, error) {
@@ -352,15 +340,7 @@ func (s *Service) SetLineCharacter(id, lineID, characterID string) (*Project, er
 			return errors.New("satır bulunamadı")
 		}
 		if characterID == "" {
-			n := 1
-			for p.character("c"+strconv.Itoa(n)) != nil {
-				n++
-			}
-			characterID = "c" + strconv.Itoa(n)
-			p.Characters = append(p.Characters, Character{
-				ID: characterID, Name: fmt.Sprintf("Karakter %d", n),
-				Color: characterColors[(n-1)%len(characterColors)],
-			})
+			characterID = p.addCharacter()
 		} else if p.character(characterID) == nil {
 			return errors.New("karakter bulunamadı")
 		}
@@ -425,6 +405,17 @@ func (s *Service) rebuildCharacters(id string) (*Project, error) {
 			}
 		}
 		p.Characters = kept
+		// Takes must not point at a character that is gone.
+		for i := range p.Takes {
+			t := &p.Takes[i]
+			t.Matches = slices.DeleteFunc(t.Matches, func(m Match) bool { return p.character(m.CharacterID) == nil })
+			if p.character(t.TargetID) == nil {
+				t.TargetID = ""
+				if l := p.line(t.LineID); l != nil {
+					t.TargetID = l.CharacterID
+				}
+			}
+		}
 		return nil
 	})
 }

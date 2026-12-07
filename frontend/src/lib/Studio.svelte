@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import type { Line } from "../../bindings/voicecast/internal/studio";
   import Booth from "./Booth.svelte";
   import Characters from "./Characters.svelte";
   import Icon from "./Icon.svelte";
@@ -11,6 +12,7 @@
   let { onreanalyze }: { onreanalyze: () => void } = $props();
 
   let selected = $state(app.project!.lines[0]?.id ?? "");
+  let draft = $state.raw<Line | null>(null); // the line open in the editor
   let screen: HTMLVideoElement;
   let booth: Booth;
 
@@ -24,7 +26,7 @@
   // While the film plays, the selection follows the line being spoken.
   $effect(() => {
     const time = player.time;
-    if (!player.playing) return;
+    if (!player.playing || draft) return;
     untrack(() => {
       if (player.monitor === "background") return; // recording keeps its line
       const current = lines.find((l) => time >= l.start && time < l.end);
@@ -42,6 +44,23 @@
     const index = lines.findIndex((l) => l.id === selected);
     const next = lines[Math.min(lines.length - 1, Math.max(0, index + by))];
     if (next) select(next.id);
+  }
+
+  // A new line starts where the picture stands.
+  function addLine() {
+    player.pause();
+    const duration = app.project!.duration;
+    const start = Math.max(0, Math.min(player.time, duration - 0.5));
+    const next = lines.find((l) => l.start > start + 0.2);
+    const previous = lines.findLast((l) => l.start <= start) ?? lines[0];
+    draft = {
+      id: "",
+      characterId: previous?.characterId ?? "",
+      start,
+      end: Math.min(start + 2, duration, next?.start ?? duration),
+      text: "",
+      takeId: "",
+    };
   }
 
   function keys(event: KeyboardEvent) {
@@ -95,9 +114,10 @@
         aria-label="Zaman"
       />
       <span class="num time">{clock(player.time)} / {clock(app.project!.duration)}</span>
+      <button onclick={addLine} title="Videonun durduğu yere replik ekle"><Icon name="plus" />Replik ekle</button>
     </div>
 
-    <Script {selected} onselect={select} />
+    <Script {selected} onselect={select} bind:draft />
   </main>
 
   <Booth bind:this={booth} {selected} />
