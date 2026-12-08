@@ -47,10 +47,22 @@ func TestModelsFoundByTheirFiles(t *testing.T) {
 	write("speech/model.bin", "x")
 	write("speech/vocabulary.txt", "x")
 	write("speech/config.json", `{"alignment_heads":[]}`)
+	write("hf-whisper/config.json", `{"model_type":"whisper"}`)
+	write("hf-whisper/model.safetensors", "x")
+	write("hf-bert/config.json", `{"model_type":"bert"}`)
+	write("hf-bert/model.safetensors", "x")
 	write("translator/model.bin", "x") // CTranslate2, but not Whisper
 	write("translator/vocabulary.txt", "x")
 	write("translator/config.json", `{}`)
 	write("splitter/config.yaml", "pipeline:\n  name: pyannote.audio.pipelines.SpeakerDiarization\n")
+	write("sepformer/hyperparams.yaml", "MaskNet: !new:speechbrain.lobes.models.dual_path.Dual_Path_Model\n")
+	write("sepformer/encoder.ckpt", "x")
+	write("sepformer/decoder.ckpt", "x")
+	write("sepformer/masknet.ckpt", "x")
+	write("ecapa/hyperparams.yaml", "embedding_model: !new:speechbrain.lobes.models.ECAPA_TDNN.ECAPA_TDNN\n")
+	write("ecapa/embedding_model.ckpt", "x")
+	write("wespeaker-onnx/wespeaker_resnet34.onnx", "x")
+	write("vad-onnx/silero_vad.onnx", "x")
 	write("broken/pytorch_model.bin", "not a zip")
 	checkpoint := func(path, names string) {
 		var data bytes.Buffer
@@ -67,9 +79,28 @@ func TestModelsFoundByTheirFiles(t *testing.T) {
 	for _, m := range folderModels(root) {
 		got[m.Name] = m.Kind
 	}
-	want := map[string]string{"speech": kindTranscribe, "splitter": kindPipeline, "voices": kindSeparator}
+	want := map[string]string{
+		"speech":         kindTranscribe,
+		"hf-whisper":     kindTranscribe,
+		"splitter":       kindPipeline,
+		"voices":         kindSeparator,
+		"sepformer":      kindSeparator,
+		"ecapa":          kindVoiceprint,
+		"wespeaker-onnx": kindVoiceprint,
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestDefaultThreshold(t *testing.T) {
+	if got := defaultThreshold("pyannote/embedding"); got != 0.80 {
+		t.Fatalf("pyannote/embedding: got %v, want 0.80", got)
+	}
+	for _, id := range []string{"pyannote/wespeaker-voxceleb-resnet34-LM", "speechbrain/spkrec-ecapa-voxceleb", "/models/eres2net.onnx"} {
+		if got := defaultThreshold(id); got != 0.70 {
+			t.Fatalf("%s: got %v, want 0.70", id, got)
+		}
 	}
 }
 

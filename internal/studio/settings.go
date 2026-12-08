@@ -30,6 +30,17 @@ type Settings struct {
 	ModelFolders []string `json:"modelFolders"`
 }
 
+// defaultThreshold returns the recommended cosine clustering threshold for an embedding model.
+func defaultThreshold(embeddingModel string) float64 {
+	lower := strings.ToLower(embeddingModel)
+	for _, mark := range []string{"wespeaker", "ecapa", "eres2net", "campplus", "speechbrain"} {
+		if strings.Contains(lower, mark) {
+			return 0.70
+		}
+	}
+	return 0.80
+}
+
 func defaultSettings() Settings {
 	return Settings{
 		TranscribeModel: whisperNames["large-v3-turbo"],

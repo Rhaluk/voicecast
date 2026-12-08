@@ -2,7 +2,12 @@
   // Pick one of the models found on disk.
   import type { LocalModel } from "./models";
 
-  let { models, value = $bindable(), name }: { models: LocalModel[]; value: string; name: string } = $props();
+  let {
+    models,
+    value = $bindable(),
+    name,
+    onchange,
+  }: { models: LocalModel[]; value: string; name: string; onchange?: (id: string) => void } = $props();
 
   const size = (bytes: number) =>
     bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
@@ -12,7 +17,7 @@
 <div class="list" role="radiogroup" aria-label={name}>
   {#each models as m (m.id)}
     <label class:on={value === m.id} title={m.path}>
-      <input type="radio" {name} value={m.id} bind:group={value} />
+      <input type="radio" {name} value={m.id} bind:group={value} onchange={() => onchange?.(m.id)} />
       <span class="grow">
         <strong>{m.name}</strong>
         <span class="dim ellipsis">{m.id}</span>

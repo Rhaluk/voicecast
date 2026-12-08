@@ -14,7 +14,11 @@ from types import SimpleNamespace
 import numpy as np
 import soundfile as sf
 import torch
+import torchaudio
 import torchaudio.functional as AF
+
+if not hasattr(torchaudio, "list_audio_backends"):
+    torchaudio.list_audio_backends = lambda: ["soundfile"]
 
 SEPARATOR = "alibabasglab/MossFormer2_SS_16K"
 RATE = 16000
@@ -69,10 +73,12 @@ def model_folder(name):
         return Path(name)
     from huggingface_hub import snapshot_download
 
-    wanted = {"repo_id": name, "allow_patterns": ["last_best_checkpoint*"]}
+    wanted = {"repo_id": name, "allow_patterns": ["last_best_checkpoint*", "hyperparams.yaml", "*.ckpt"]}
     try:
         folder = Path(snapshot_download(**wanted, local_files_only=True))
-        if (folder / "last_best_checkpoint.pt").exists():
+        if (folder / "last_best_checkpoint.pt").exists() or (
+            (folder / "hyperparams.yaml").exists() and (folder / "masknet.ckpt").exists()
+        ):
             return folder
     except Exception:
         pass
@@ -80,8 +86,13 @@ def model_folder(name):
 
 
 def load_separator(name=SEPARATOR):
-    """MossFormer2 two speaker separation (Apache 2.0, from ClearerVoice-Studio)."""
+    """Load a speech separator: SpeechBrain SepFormer or ClearerVoice MossFormer2."""
     folder = model_folder(name)
+    if (folder / "hyperparams.yaml").exists() and (folder / "masknet.ckpt").exists():
+        from speechbrain.inference.separation import SepformerSeparation
+
+        sep = SepformerSeparation.from_hparams(source=str(folder), savedir=str(folder))
+        return ("sepformer", sep.eval())
 
     # Only the network's own files are imported: the clearvoice package would
     # otherwise pull in its video and enhancement tools and an older numpy.
@@ -102,16 +113,21 @@ def load_separator(name=SEPARATOR):
     state = torch.load(folder / "last_best_checkpoint.pt", map_location="cpu", weights_only=True)
     state = state.get("model", state)
     network.load_state_dict({k.removeprefix("module."): v for k, v in state.items()})
-    return network.eval()
+    return ("mossformer2", network.eval())
 
 
 def separate_pair(network, mix):
     """Two voices from a 16 kHz mono mix, at the level they have in it."""
     # One pass over the whole piece: decoding in short windows lets the two
     # outputs swap speakers halfway through.
+    kind, model = network if isinstance(network, tuple) else ("mossformer2", network)
     with torch.inference_mode():
-        out = network(torch.from_numpy(mix)[None])
-    voices = np.stack([o[0].numpy()[: len(mix)] for o in out], axis=1)
+        if kind == "sepformer":
+            out = model.separate_batch(torch.from_numpy(mix)[None])[0].cpu().numpy()
+            voices = out[: len(mix), :2]
+        else:
+            out = model(torch.from_numpy(mix)[None])
+            voices = np.stack([o[0].numpy()[: len(mix)] for o in out], axis=1)
     voices = np.pad(voices, ((0, len(mix) - len(voices)), (0, 0)))
     gains = np.linalg.lstsq(voices, mix, rcond=None)[0]
     return (voices * gains).T.astype(np.float32)

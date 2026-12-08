@@ -151,7 +151,7 @@ func (s *Service) AddModelFolder() (string, error) {
 		return "", err
 	}
 	if len(folderModels(folder)) == 0 {
-		return "", errors.New("bu klasörde kullanılabilir bir model yok (faster-whisper ya da pyannote biçimi gerekir)")
+		return "", errors.New("bu klasörde kullanılabilir bir model yok (faster-whisper, Transformers Whisper, pyannote, SpeechBrain, ONNX ses izi veya MossFormer2 biçimi gerekir)")
 	}
 	settings := s.Settings()
 	if !slices.Contains(settings.ModelFolders, folder) {

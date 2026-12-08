@@ -6,7 +6,7 @@
   import Icon from "./Icon.svelte";
   import ModelList from "./ModelList.svelte";
   import { Service, app, apply, errorText, notify } from "./app.svelte";
-  import { LANGUAGES, type LocalModel } from "./models";
+  import { LANGUAGES, defaultThreshold, type LocalModel } from "./models";
   import { player } from "./player.svelte";
 
   // project: an analyzed project is open behind this screen.
@@ -46,6 +46,9 @@
       if (await Service.AddModelFolder()) {
         settings = await Service.Settings();
         await scan();
+        const added = (settings.modelFolders ?? []).at(-1);
+        const count = added ? models.filter((m) => m.path === added || m.path.startsWith(added + "/")).length : 0;
+        notify(`${count} model bulundu.`);
       }
     } catch (error) {
       fail(error);
@@ -110,7 +113,14 @@
 
         <section>
           <h2 class="row"><Icon name="users-three" />Karakterleri ayırma modeli</h2>
-          <ModelList name="voiceprint" models={of("voiceprint")} bind:value={settings.embeddingModel} />
+          <ModelList
+            name="voiceprint"
+            models={of("voiceprint")}
+            bind:value={settings.embeddingModel}
+            onchange={(id) => {
+              settings!.threshold = defaultThreshold(id);
+            }}
+          />
           <div class="fields">
             <label for="s-speakers">Karakter sayısı</label>
             <select id="s-speakers" bind:value={settings.speakers}>
@@ -119,16 +129,19 @@
                 <option value={n}>{n}</option>
               {/each}
             </select>
-            {#if of("pipeline").length || settings.pipeline}
-              <label for="s-pipeline">Ayırma hattı</label>
-              <select id="s-pipeline" bind:value={settings.pipeline}>
-                <option value="">Yok, ses izlerini karşılaştır</option>
-                {#each of("pipeline") as m (m.id)}
-                  <option value={m.id}>{m.name}</option>
-                {/each}
-              </select>
-            {/if}
+            <label for="s-pipeline">Ayırma hattı</label>
+            <select id="s-pipeline" bind:value={settings.pipeline} disabled={!of("pipeline").length && !settings.pipeline}>
+              <option value="">Yok, ses izlerini karşılaştır</option>
+              {#each of("pipeline") as m (m.id)}
+                <option value={m.id}>{m.name}</option>
+              {/each}
+            </select>
           </div>
+          {#if !of("pipeline").length && !settings.pipeline}
+            <p class="dim">
+              Ayırma hattı için Hugging Face'ten <code>pyannote/speaker-diarization-community-1</code> indirebilirsiniz.
+            </p>
+          {/if}
         </section>
 
         <section>
@@ -153,14 +166,14 @@
           <summary><Icon name="sliders-horizontal" />Gelişmiş</summary>
           <div class="advanced">
           <div class="fields">
-            <label for="s-threshold">Karakter ayırma eşiği</label>
-            <div class="row">
-              <input id="s-threshold" type="range" min="0.5" max="1" step="0.01" bind:value={settings.threshold} />
+            <label for="s-threshold" class:dim={!!settings.pipeline}>Karakter ayırma eşiği</label>
+            <div class="row" class:dim={!!settings.pipeline}>
+              <input id="s-threshold" type="range" min="0.3" max="1.2" step="0.01" disabled={!!settings.pipeline} bind:value={settings.threshold} />
               <span class="num value">{settings.threshold.toFixed(2)}</span>
             </div>
-            <label for="s-min">En kısa belirleyici replik</label>
-            <div class="row">
-              <input id="s-min" type="range" min="0" max="2" step="0.1" bind:value={settings.minSeconds} />
+            <label for="s-min" class:dim={!!settings.pipeline}>En kısa belirleyici replik</label>
+            <div class="row" class:dim={!!settings.pipeline}>
+              <input id="s-min" type="range" min="0" max="2" step="0.1" disabled={!!settings.pipeline} bind:value={settings.minSeconds} />
               <span class="num value">{settings.minSeconds.toFixed(1)} sn</span>
             </div>
             <label for="s-beam">Metin arama genişliği</label>
@@ -170,7 +183,14 @@
             </div>
           </div>
           <label class="row"><input type="checkbox" bind:checked={settings.vad} />Konuşma olmayan yerleri atla</label>
-          <p class="dim">Farklı kişiler tek karakterde toplanıyorsa eşiği düşürün, bir kişi bölünüyorsa yükseltin.</p>
+          {#if settings.pipeline}
+            <p class="dim">Ayırma hattı seçiliyken karakter ayırma eşiği ve en kısa replik ayarları kullanılmaz.</p>
+          {:else}
+            <p class="dim">
+              Farklı kişiler tek karakterde toplanıyorsa eşiği düşürün, bir kişi bölünüyorsa yükseltin.
+              Bu model için önerilen eşik: {defaultThreshold(settings.embeddingModel).toFixed(2)}.
+            </p>
+          {/if}
           <button onclick={reset}>Varsayılanlara dön</button>
           </div>
         </details>

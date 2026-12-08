@@ -29,7 +29,11 @@ warnings.filterwarnings("ignore")
 import numpy as np
 import soundfile as sf
 import torch
+import torchaudio
 import torchaudio.functional as AF
+
+if not hasattr(torchaudio, "list_audio_backends"):
+    torchaudio.list_audio_backends = lambda: ["soundfile"]
 
 import channels
 
@@ -108,8 +112,49 @@ def speech_regions(wave):
 # --- speaker embeddings ----------------------------------------------------
 
 
+def _find_speaker_onnx(folder):
+    markers = ("wespeaker", "voxceleb", "ecapa", "eres2net", "campplus", "speaker")
+    dir_name = folder.name.lower()
+    for p in sorted(folder.iterdir()):
+        if p.is_file() and p.suffix.lower() == ".onnx":
+            name = p.name.lower()
+            if any(m in name or m in dir_name for m in markers):
+                return p
+    return None
+
+
+def _onnx_embedder(onnx_path):
+    import onnxruntime as ort
+    from torchaudio.compliance import kaldi
+
+    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    in_name = sess.get_inputs()[0].name
+
+    def run(chunk):
+        # chunk shape: (1, 1, samples) at 16 kHz
+        wav = chunk[0].cpu()
+        feats = kaldi.fbank(wav, num_mel_bins=80, sample_frequency=SR, dither=0.0)
+        feats = feats - feats.mean(dim=0, keepdim=True)
+        out = sess.run(None, {in_name: feats.unsqueeze(0).numpy().astype(np.float32)})[0]
+        return torch.from_numpy(out.reshape(1, -1))
+
+    return run
+
+
 def embedder(name=DEFAULT_EMBEDDING):
     def build():
+        folder = Path(name)
+        if folder.is_dir():
+            if (folder / "hyperparams.yaml").exists() and (folder / "embedding_model.ckpt").exists():
+                from speechbrain.inference.classifiers import EncoderClassifier
+
+                clf = EncoderClassifier.from_hparams(source=str(folder), savedir=str(folder))
+                clf.eval()
+                return lambda chunk: clf.encode_batch(chunk[0]).squeeze(1)
+            onnx_file = _find_speaker_onnx(folder)
+            if onnx_file is not None:
+                return _onnx_embedder(onnx_file)
+
         from pyannote.audio import Model
 
         # The copy downloaded into models/ wins over the Hub for the default.
@@ -185,7 +230,63 @@ def separate(audio_path, out_dir):
 # --- transcription ---------------------------------------------------------
 
 
+def _is_transformers_whisper(model_name):
+    folder = Path(model_name)
+    if not folder.is_dir() or (folder / "model.bin").exists():
+        return False
+    cfg = folder / "config.json"
+    if not cfg.exists():
+        return False
+    try:
+        return json.loads(cfg.read_text()).get("model_type") == "whisper"
+    except Exception:
+        return False
+
+
+def transcribe_transformers(wave, language, model_name, beam_size=5, vad=True, hints=""):
+    from transformers import pipeline as hf_pipeline
+
+    def build():
+        dev = accelerator()
+        return hf_pipeline(
+            "automatic-speech-recognition",
+            model=model_name,
+            device=dev if dev in ("cuda", "mps") else "cpu",
+        )
+
+    asr = cached(f"hf-whisper:{model_name}", build)
+    gen_kwargs = {"num_beams": beam_size}
+    if language:
+        gen_kwargs["language"] = language
+
+    regions = speech_regions(wave) if vad else [(0.0, len(wave) / SR)]
+    if not regions:
+        regions = [(0.0, len(wave) / SR)]
+
+    words = []
+    total = max(len(wave) / SR, 1e-6)
+    for start_s, end_s in regions:
+        piece = wave[int(start_s * SR) : int(end_s * SR)].numpy()
+        if len(piece) == 0:
+            continue
+        try:
+            out = asr({"array": piece, "sampling_rate": SR}, return_timestamps="word", generate_kwargs=gen_kwargs)
+        except Exception:
+            out = asr({"array": piece, "sampling_rate": SR}, return_timestamps=True, generate_kwargs=gen_kwargs)
+        for chunk in out.get("chunks") or []:
+            ts = chunk.get("timestamp") or (0.0, 0.0)
+            c0 = start_s + float(ts[0] if ts[0] is not None else 0.0)
+            c1 = start_s + float(ts[1] if ts[1] is not None else c0)
+            if c1 > c0 and chunk.get("text"):
+                words.append({"start": c0, "end": c1, "text": chunk["text"]})
+        progress("Konuşmalar yazıya dökülüyor", 0.45 + 0.35 * min(end_s / total, 1.0))
+    return words, language or "tr"
+
+
 def transcribe(wave, language, model_name, beam_size=5, vad=True, hints=""):
+    if _is_transformers_whisper(model_name):
+        return transcribe_transformers(wave, language, model_name, beam_size, vad, hints)
+
     from faster_whisper import WhisperModel
 
     def load(**extra):
@@ -198,9 +299,13 @@ def transcribe(wave, language, model_name, beam_size=5, vad=True, hints=""):
             except Exception:
                 return load()
         except Exception as error:
+            if "model.bin" in str(error):
+                return None
             raise RuntimeError(f"Transkript modeli yüklenemedi ({model_name}): {error}") from error
 
     model = cached(f"whisper:{model_name}", build)
+    if model is None:
+        return transcribe_transformers(wave, language, model_name, beam_size, vad, hints)
     segments, info = model.transcribe(
         wave.numpy(),
         language=language or None,

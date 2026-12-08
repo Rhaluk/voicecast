@@ -36,23 +36,63 @@ func modelKind(dir string) string {
 		return err == nil
 	}
 	config, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
-	if bytes.Contains(config, []byte("pipeline:")) && bytes.Contains(config, []byte("SpeakerDiarization")) {
+	if bytes.Contains(config, []byte("pipeline:")) && bytes.Contains(config, []byte("Diarization")) {
 		return kindPipeline
 	}
-	if exists("model.bin") && (exists("vocabulary.json") || exists("vocabulary.txt")) {
-		var whisper map[string]json.RawMessage
-		data, _ := os.ReadFile(filepath.Join(dir, "config.json"))
-		if json.Unmarshal(data, &whisper) == nil && whisper["alignment_heads"] != nil {
+	var cfg map[string]json.RawMessage
+	if data, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil && json.Unmarshal(data, &cfg) == nil {
+		if exists("model.bin") && (exists("vocabulary.json") || exists("vocabulary.txt")) && cfg["alignment_heads"] != nil {
 			return kindTranscribe
+		}
+		var modelType string
+		if json.Unmarshal(cfg["model_type"], &modelType) == nil && modelType == "whisper" {
+			if exists("model.safetensors") || exists("model.safetensors.index.json") ||
+				exists("pytorch_model.bin") || exists("pytorch_model.bin.index.json") {
+				return kindTranscribe
+			}
 		}
 	}
 	if checkpointMentions(filepath.Join(dir, "pytorch_model.bin"), "pyannote.audio.models.embedding") {
+		return kindVoiceprint
+	}
+	if hp, err := os.ReadFile(filepath.Join(dir, "hyperparams.yaml")); err == nil {
+		if (bytes.Contains(hp, []byte("Dual_Path_Model")) || bytes.Contains(hp, []byte("speechbrain.lobes.models.dual_path"))) &&
+			exists("encoder.ckpt") && exists("decoder.ckpt") && exists("masknet.ckpt") {
+			return kindSeparator
+		}
+		if (bytes.Contains(hp, []byte("ECAPA_TDNN")) || bytes.Contains(hp, []byte("Xvector")) || bytes.Contains(hp, []byte("embedding_model"))) &&
+			exists("embedding_model.ckpt") {
+			return kindVoiceprint
+		}
+	}
+	if hasSpeakerONNX(dir) {
 		return kindVoiceprint
 	}
 	if checkpointMentions(filepath.Join(dir, "last_best_checkpoint.pt"), "enc.conv1d.weight", "mask_net.mdl.intra_mdl.mossformerM") {
 		return kindSeparator
 	}
 	return ""
+}
+
+func hasSpeakerONNX(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	dirName := strings.ToLower(filepath.Base(dir))
+	markers := []string{"wespeaker", "voxceleb", "ecapa", "eres2net", "campplus", "speaker"}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".onnx") {
+			continue
+		}
+		name := strings.ToLower(e.Name())
+		for _, m := range markers {
+			if strings.Contains(name, m) || strings.Contains(dirName, m) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkpointMentions looks for class or weight names inside a PyTorch
