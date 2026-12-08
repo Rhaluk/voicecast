@@ -270,7 +270,7 @@ func (s *Service) Analyze(id string, numSpeakers int, language, model string) (*
 	err = s.engine.request("analyze", map[string]any{
 		"projectDir": dir, "numSpeakers": numSpeakers, "language": language, "model": model,
 		"beamSize": settings.BeamSize, "vad": settings.VAD, "hints": settings.Hints,
-		"diarize": settings.diarize(),
+		"device": settings.Device, "diarize": settings.diarize(),
 	}, &result, s.report)
 	if err != nil {
 		return nil, err

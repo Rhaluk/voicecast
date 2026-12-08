@@ -181,7 +181,15 @@
               <input id="s-beam" type="range" min="1" max="10" step="1" bind:value={settings.beamSize} />
               <span class="num value">{settings.beamSize}</span>
             </div>
+            <label for="s-device">Çalışma birimi</label>
+            <select id="s-device" bind:value={settings.device}>
+              <option value="auto">Otomatik (en hızlı)</option>
+              <option value="mps">Apple GPU (MPS)</option>
+              <option value="cuda">NVIDIA GPU (CUDA)</option>
+              <option value="cpu">İşlemci (CPU)</option>
+            </select>
           </div>
+          <p class="dim">Otomatik mod cihazdaki en hızlı birimi seçer (CUDA → MPS → CPU); desteklenmiyorsa CPU kullanılır.</p>
           <label class="row"><input type="checkbox" bind:checked={settings.vad} />Konuşma olmayan yerleri atla</label>
           {#if settings.pipeline}
             <p class="dim">Ayırma hattı seçiliyken karakter ayırma eşiği ve en kısa replik ayarları kullanılmaz.</p>

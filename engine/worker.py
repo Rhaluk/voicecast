@@ -55,6 +55,7 @@ DIARIZE_DEFAULTS = {
     "minSeconds": 0.4,
     # Splits people who speak at the same time.
     "separatorModel": channels.SEPARATOR,
+    "device": "auto",
 }
 
 VC_MODELS = {
@@ -81,12 +82,26 @@ def cached(key, build):
     return _cache[key]
 
 
-def accelerator():
+def accelerator(choice="auto"):
+    choice = (choice or "auto").lower()
+    if choice == "cpu":
+        return "cpu"
+    if choice == "cuda":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    if choice == "mps":
+        return "mps" if torch.backends.mps.is_available() else "cpu"
     if torch.cuda.is_available():
         return "cuda"
     if torch.backends.mps.is_available():
         return "mps"
     return "cpu"
+
+
+def whisper_device(choice="auto"):
+    dev = accelerator(choice)
+    if dev in ("cuda", "mps"):
+        return dev, "float16"
+    return "cpu", "int8"
 
 
 # --- audio helpers ---------------------------------------------------------
@@ -194,7 +209,7 @@ def embed(wave, model=DEFAULT_EMBEDDING, window=3.0, hop=1.5):
 # --- source separation -----------------------------------------------------
 
 
-def separate(audio_path, out_dir):
+def separate(audio_path, out_dir, device="auto"):
     from demucs.apply import apply_model
     from demucs.pretrained import get_model
 
@@ -210,13 +225,16 @@ def separate(audio_path, out_dir):
     mean, std = ref.mean(), ref.std().clamp_min(1e-8)
     normalized = (mix - mean) / std
 
-    def run(device):
+    def run(dev):
         with torch.inference_mode():
-            return apply_model(model, normalized[None], device=device, split=True, overlap=0.25)[0]
+            return apply_model(model, normalized[None], device=dev, split=True, overlap=0.25)[0]
 
+    dev = accelerator(device)
     try:
-        stems = run(accelerator())
+        stems = run(dev)
     except Exception:
+        if dev == "cpu":
+            raise
         traceback.print_exc()
         stems = run("cpu")
     stems = stems.cpu() * std + mean
@@ -243,18 +261,19 @@ def _is_transformers_whisper(model_name):
         return False
 
 
-def transcribe_transformers(wave, language, model_name, beam_size=5, vad=True, hints=""):
+def transcribe_transformers(wave, language, model_name, beam_size=5, vad=True, hints="", device="auto"):
     from transformers import pipeline as hf_pipeline
 
+    dev = accelerator(device)
+
     def build():
-        dev = accelerator()
         return hf_pipeline(
             "automatic-speech-recognition",
             model=model_name,
             device=dev if dev in ("cuda", "mps") else "cpu",
         )
 
-    asr = cached(f"hf-whisper:{model_name}", build)
+    asr = cached(f"hf-whisper:{model_name}:{dev}", build)
     gen_kwargs = {"num_beams": beam_size}
     if language:
         gen_kwargs["language"] = language
@@ -283,29 +302,36 @@ def transcribe_transformers(wave, language, model_name, beam_size=5, vad=True, h
     return words, language or "tr"
 
 
-def transcribe(wave, language, model_name, beam_size=5, vad=True, hints=""):
+def transcribe(wave, language, model_name, beam_size=5, vad=True, hints="", device="auto"):
     if _is_transformers_whisper(model_name):
-        return transcribe_transformers(wave, language, model_name, beam_size, vad, hints)
+        return transcribe_transformers(wave, language, model_name, beam_size, vad, hints, device)
 
     from faster_whisper import WhisperModel
 
-    def load(**extra):
-        return WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4, **extra)
+    dev, compute_type = whisper_device(device)
+
+    def load(d, ct, **extra):
+        kw = {"cpu_threads": os.cpu_count() or 4} if d == "cpu" else {}
+        return WhisperModel(model_name, device=d, compute_type=ct, **kw, **extra)
 
     def build():
-        try:
+        for d, ct in ([(dev, compute_type), ("cpu", "int8")] if dev != "cpu" else [("cpu", "int8")]):
             try:
-                return load(local_files_only=True)  # no network when it is already here
-            except Exception:
-                return load()
-        except Exception as error:
-            if "model.bin" in str(error):
-                return None
-            raise RuntimeError(f"Transkript modeli yüklenemedi ({model_name}): {error}") from error
+                try:
+                    return load(d, ct, local_files_only=True)  # no network when it is already here
+                except Exception:
+                    return load(d, ct)
+            except Exception as error:
+                if "model.bin" in str(error):
+                    return None
+                if d != "cpu":
+                    traceback.print_exc()
+                    continue
+                raise RuntimeError(f"Transkript modeli yüklenemedi ({model_name}): {error}") from error
 
-    model = cached(f"whisper:{model_name}", build)
+    model = cached(f"whisper:{model_name}:{dev}:{compute_type}", build)
     if model is None:
-        return transcribe_transformers(wave, language, model_name, beam_size, vad, hints)
+        return transcribe_transformers(wave, language, model_name, beam_size, vad, hints, device)
     segments, info = model.transcribe(
         wave.numpy(),
         language=language or None,
@@ -324,15 +350,18 @@ def transcribe(wave, language, model_name, beam_size=5, vad=True, hints=""):
     return words, info.language
 
 
-def split_lines(words, max_gap=0.5, max_length=12.0):
-    """Group words into dubbing lines: break on sentence ends, pauses and very long runs."""
+def split_lines(words, max_gap=0.35, clause_gap=0.10, clause_length=1.5, max_length=8.0):
+    """Group words into dubbing lines: break on sentence ends, clause pauses, gaps and long runs."""
     lines, current = [], []
     for word in words:
         if current:
             gap = word["start"] - current[-1]["end"]
-            ended = current[-1]["text"].rstrip().endswith((".", "?", "!", "…", "。", "？", "！"))
+            tail = current[-1]["text"].rstrip()
+            ended = tail.endswith((".", "?", "!", "…", "。", "？", "！"))
+            clause = tail.endswith((",", ";", ":", "،", "、", "；"))
+            duration = current[-1]["end"] - current[0]["start"]
             too_long = word["end"] - current[0]["start"] > max_length
-            if gap > max_gap or ended or too_long:
+            if gap > max_gap or ended or too_long or (clause and (gap >= clause_gap or duration >= clause_length)):
                 lines.append(current)
                 current = []
         current.append(word)
@@ -392,22 +421,29 @@ def cluster_lines(wave, lines, num_speakers, options):
     return labels.tolist()
 
 
-def load_pipeline(name):
+def load_pipeline(name, device="auto"):
     from pyannote.audio import Pipeline
+
+    dev = accelerator(device)
 
     def build():
         source = os.path.join(name, "config.yaml") if os.path.isdir(name) else name
         pipeline = Pipeline.from_pretrained(source)
         if pipeline is None:
             raise RuntimeError(f"Modele erişilemiyor: {name}")
+        if dev != "cpu":
+            try:
+                pipeline.to(torch.device(dev))
+            except Exception:
+                traceback.print_exc()
         return pipeline
 
-    return cached(f"pipeline:{name}", build)
+    return cached(f"pipeline:{name}:{dev}", build)
 
 
-def pipeline_labels(wave, lines, num_speakers, repo):
+def pipeline_labels(wave, lines, num_speakers, repo, device="auto"):
     """Label lines with one of pyannote's own diarization pipelines."""
-    pipeline = load_pipeline(repo)
+    pipeline = load_pipeline(repo, device)
     kwargs = {"num_speakers": num_speakers} if num_speakers > 0 else {}
     output = pipeline({"waveform": wave[None], "sample_rate": SR}, **kwargs)
     annotation = getattr(output, "speaker_diarization", output)
@@ -431,7 +467,7 @@ def assign_characters(wave, lines, num_speakers, options):
     if pipeline:
         # Chosen by hand: fail loudly instead of quietly using something else.
         try:
-            labels = pipeline_labels(wave, lines, num_speakers, pipeline)
+            labels = pipeline_labels(wave, lines, num_speakers, pipeline, options.get("device", "auto"))
         except Exception as error:
             raise RuntimeError(f"Ayırma hattı kullanılamıyor ({pipeline}): {error}") from error
         method = pipeline
@@ -509,16 +545,18 @@ def finish_characters(project_dir, lines, method, options):
 
 
 def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo", beamSize=5, vad=True,
-                hints="", diarize=None):
+                hints="", device="auto", diarize=None):
     project_dir = Path(projectDir)
     options = {**DIARIZE_DEFAULTS, **(diarize or {})}
+    dev = device or options.get("device", "auto")
+    options["device"] = dev
 
     progress("Arka plan sesi ayrıştırılıyor", 0.05)
-    separate(project_dir / "audio.wav", project_dir)
+    separate(project_dir / "audio.wav", project_dir, device=dev)
 
     progress("Konuşmalar yazıya dökülüyor", 0.45)
     wave = read_mono(project_dir / "vocals.wav")
-    words, detected = transcribe(wave, language, model, beamSize, vad, hints)
+    words, detected = transcribe(wave, language, model, beamSize, vad, hints, device=dev)
     lines = split_lines(words)
     if not lines:
         raise RuntimeError("Dosyada konuşma bulunamadı.")

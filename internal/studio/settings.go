@@ -28,6 +28,9 @@ type Settings struct {
 
 	// Extra folders searched for models.
 	ModelFolders []string `json:"modelFolders"`
+
+	// Compute device: "auto", "cuda", "mps", or "cpu".
+	Device string `json:"device"`
 }
 
 // defaultThreshold returns the recommended cosine clustering threshold for an embedding model.
@@ -51,6 +54,7 @@ func defaultSettings() Settings {
 		MinSeconds:      0.4,
 		SeparatorModel:  "alibabasglab/MossFormer2_SS_16K",
 		ModelFolders:    []string{},
+		Device:          "auto",
 	}
 }
 
@@ -87,6 +91,12 @@ func (s Settings) clean() Settings {
 	s.Threshold = clamp(s.Threshold, 0.3, 1.2)
 	s.MinSeconds = clamp(s.MinSeconds, 0, 3)
 	s.Speakers = int(clamp(float64(s.Speakers), 0, 30))
+	s.Device = strings.ToLower(strings.TrimSpace(s.Device))
+	switch s.Device {
+	case "auto", "cuda", "mps", "cpu":
+	default:
+		s.Device = "auto"
+	}
 	return s
 }
 
@@ -95,7 +105,7 @@ func (s Settings) diarize() map[string]any {
 	return map[string]any{
 		"pipeline": s.Pipeline, "embeddingModel": s.EmbeddingModel,
 		"threshold": s.Threshold, "minSeconds": s.MinSeconds,
-		"separatorModel": s.SeparatorModel,
+		"separatorModel": s.SeparatorModel, "device": s.Device,
 	}
 }
 
