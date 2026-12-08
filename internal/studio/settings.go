@@ -14,7 +14,6 @@ type Settings struct {
 	Language        string `json:"language"` // empty: detect
 	BeamSize        int    `json:"beamSize"`
 	VAD             bool   `json:"vad"`
-	Hints           string `json:"hints"` // names and terms the speech contains
 
 	// Finding the characters.
 	Pipeline       string  `json:"pipeline"` // a diarization pipeline; empty: compare voice prints

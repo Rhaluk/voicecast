@@ -106,8 +106,6 @@
                 <option value={l.id}>{l.label}</option>
               {/each}
             </select>
-            <label for="s-hints">İsimler ve terimler</label>
-            <input id="s-hints" type="text" bind:value={settings.hints} placeholder="Sahnede geçen özel adlar" />
           </div>
         </section>
 

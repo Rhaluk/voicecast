@@ -261,7 +261,7 @@ def _is_transformers_whisper(model_name):
         return False
 
 
-def transcribe_transformers(wave, language, model_name, beam_size=5, vad=True, hints="", device="auto"):
+def transcribe_transformers(wave, language, model_name, beam_size=5, vad=True, device="auto"):
     from transformers import pipeline as hf_pipeline
 
     dev = accelerator(device)
@@ -302,9 +302,9 @@ def transcribe_transformers(wave, language, model_name, beam_size=5, vad=True, h
     return words, language or "tr"
 
 
-def transcribe(wave, language, model_name, beam_size=5, vad=True, hints="", device="auto"):
+def transcribe(wave, language, model_name, beam_size=5, vad=True, device="auto"):
     if _is_transformers_whisper(model_name):
-        return transcribe_transformers(wave, language, model_name, beam_size, vad, hints, device)
+        return transcribe_transformers(wave, language, model_name, beam_size, vad, device)
 
     from faster_whisper import WhisperModel
 
@@ -331,14 +331,13 @@ def transcribe(wave, language, model_name, beam_size=5, vad=True, hints="", devi
 
     model = cached(f"whisper:{model_name}:{dev}:{compute_type}", build)
     if model is None:
-        return transcribe_transformers(wave, language, model_name, beam_size, vad, hints, device)
+        return transcribe_transformers(wave, language, model_name, beam_size, vad, device)
     segments, info = model.transcribe(
         wave.numpy(),
         language=language or None,
         word_timestamps=True,
         vad_filter=vad,
         beam_size=beam_size,
-        hotwords=hints or None,
         condition_on_previous_text=False,
     )
     words = []
@@ -545,7 +544,7 @@ def finish_characters(project_dir, lines, method, options):
 
 
 def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo", beamSize=5, vad=True,
-                hints="", device="auto", diarize=None):
+                device="auto", diarize=None):
     project_dir = Path(projectDir)
     options = {**DIARIZE_DEFAULTS, **(diarize or {})}
     dev = device or options.get("device", "auto")
@@ -556,7 +555,7 @@ def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo", 
 
     progress("Konuşmalar yazıya dökülüyor", 0.45)
     wave = read_mono(project_dir / "vocals.wav")
-    words, detected = transcribe(wave, language, model, beamSize, vad, hints, device=dev)
+    words, detected = transcribe(wave, language, model, beamSize, vad, device=dev)
     lines = split_lines(words)
     if not lines:
         raise RuntimeError("Dosyada konuşma bulunamadı.")
