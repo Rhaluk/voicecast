@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"cmp"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -192,7 +194,7 @@ func TestPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, err = s.Analyze(p.ID, 0, "", "small"); err != nil {
+	if p, err = s.Analyze(p.ID, 0, "", "small", 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("%d characters, %d lines, video=%q", len(p.Characters), len(p.Lines), p.Video)
@@ -423,5 +425,159 @@ func TestExportAssetsChosenCharacters(t *testing.T) {
 	}
 	if got := strings.Join(list(every), ","); got != "background.wav,c1_Ali.wav,c2_Ayşe.wav,c3_Can.wav,vocals.wav" {
 		t.Fatalf("everything, got %s", got)
+	}
+}
+
+// ffmpegOrSkip skips a test when the tools it needs are missing.
+func ffmpegOrSkip(t *testing.T) {
+	t.Helper()
+	if findTool("ffmpeg") == "" || findTool("ffprobe") == "" {
+		t.Skip("ffmpeg not installed")
+	}
+}
+
+func testAudio(t *testing.T, path string, seconds float64) {
+	t.Helper()
+	err := ffmpeg("-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=440:duration=%v", seconds),
+		"-ac", "2", "-ar", "44100", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testVideo(t *testing.T, path string, seconds float64) {
+	t.Helper()
+	err := ffmpeg(
+		"-f", "lavfi", "-i", fmt.Sprintf("testsrc=size=320x240:rate=25:duration=%v", seconds),
+		"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=660:duration=%v", seconds),
+		"-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func length(t *testing.T, path string) float64 {
+	t.Helper()
+	info, err := probe(path)
+	if err != nil {
+		t.Fatalf("%s: %v", filepath.Base(path), err)
+	}
+	return info.Duration
+}
+
+// TestCutRangeCutsTheChosenPart covers a project imported with the range
+// picker: the whole file stays available and only the chosen part is used.
+func TestCutRangeCutsTheChosenPart(t *testing.T) {
+	ffmpegOrSkip(t)
+	dir := t.TempDir()
+	testAudio(t, filepath.Join(dir, fullAudio), 10)
+	testVideo(t, filepath.Join(dir, "preview.mp4"), 10)
+	p := &Project{ID: "p", Duration: 10, SourceDuration: 10, Preview: "preview.mp4", RangeEnd: 10}
+	s := &Service{}
+
+	part, err := s.cutRange(dir, p, 3, 6.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part.start != 3 || part.end != 6.5 || part.total != 10 {
+		t.Fatalf("range %+v", part)
+	}
+	if part.video != "video.mp4" {
+		t.Fatalf("video %q", part.video)
+	}
+	for name, want := range map[string]float64{"audio.wav": 3.5, "video.mp4": 3.5} {
+		if got := length(t, filepath.Join(dir, name)); math.Abs(got-want) > 0.25 {
+			t.Fatalf("%s is %.2f s, want %.2f", name, got, want)
+		}
+	}
+	// The whole file is kept, so another part can be chosen later.
+	if length(t, filepath.Join(dir, "preview.mp4")) < 9.9 {
+		t.Fatal("the whole video was overwritten by the cut")
+	}
+
+	// No range at all means the whole file, without cutting anything.
+	part, err = s.cutRange(dir, p, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part.start != 0 || part.end != 10 || part.video == "" {
+		t.Fatalf("whole file %+v", part)
+	}
+	for _, name := range []string{"audio.wav", "video.mp4"} {
+		if got := length(t, filepath.Join(dir, name)); got < 9.9 {
+			t.Fatalf("%s is %.2f s, want the whole file", name, got)
+		}
+	}
+}
+
+// TestCutRangeUpgradesPastProjects covers a project made before the picker: it
+// holds the whole file under the names the engine and the window use.
+func TestCutRangeUpgradesPastProjects(t *testing.T) {
+	ffmpegOrSkip(t)
+	dir := t.TempDir()
+	testAudio(t, filepath.Join(dir, "audio.wav"), 8)
+	testVideo(t, filepath.Join(dir, "video.mp4"), 8)
+	p := &Project{ID: "p", Duration: 8, Video: "video.mp4"}
+	s := &Service{}
+
+	part, err := s.cutRange(dir, p, 2, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part.total != 8 || part.preview != "preview.mp4" {
+		t.Fatalf("cut %+v", part)
+	}
+	if _, err := os.Stat(filepath.Join(dir, fullAudio)); err != nil {
+		t.Fatalf("the whole soundtrack was not kept: %v", err)
+	}
+	for name, want := range map[string]float64{"audio.wav": 3, "video.mp4": 3, "preview.mp4": 8} {
+		if got := length(t, filepath.Join(dir, name)); math.Abs(got-want) > 0.25 {
+			t.Fatalf("%s is %.2f s, want %.2f", name, got, want)
+		}
+	}
+
+	// Choosing the whole file again must work as well.
+	p = &Project{ID: "p", Duration: 3, SourceDuration: 8, Preview: "preview.mp4", Video: "video.mp4", RangeStart: 2, RangeEnd: 5}
+	part, err = s.cutRange(dir, p, 0, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := length(t, filepath.Join(dir, "video.mp4")); got < 7.9 {
+		t.Fatalf("video is %.2f s, want the whole file", got)
+	}
+	if part.length < 7.9 {
+		t.Fatalf("length %.2f", part.length)
+	}
+}
+
+// TestCutRangeWithoutVideo covers an audio file and the ranges that make no sense.
+func TestCutRangeWithoutVideo(t *testing.T) {
+	ffmpegOrSkip(t)
+	dir := t.TempDir()
+	testAudio(t, filepath.Join(dir, fullAudio), 6)
+	p := &Project{ID: "p", Duration: 6, SourceDuration: 6, RangeEnd: 6}
+	s := &Service{}
+
+	part, err := s.cutRange(dir, p, 1, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part.video != "" || part.length < 2.9 {
+		t.Fatalf("audio only: %+v", part)
+	}
+	for _, bad := range [][2]float64{{1, 1.2}, {4, 1}, {99, 120}} {
+		if _, err := s.cutRange(dir, p, bad[0], bad[1]); err == nil {
+			t.Fatalf("range %v must be refused", bad)
+		}
+	}
+}
+
+func TestProjectWholeFile(t *testing.T) {
+	// Projects saved before the picker existed only know their own length.
+	if got := (&Project{Duration: 12}).wholeFile(); got != 12 {
+		t.Fatalf("old project: %v", got)
+	}
+	if got := (&Project{Duration: 5, SourceDuration: 12, RangeStart: 3, RangeEnd: 8}).wholeFile(); got != 12 {
+		t.Fatalf("part of a file: %v", got)
 	}
 }

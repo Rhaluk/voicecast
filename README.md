@@ -4,6 +4,7 @@ Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails
 
 ## Neler yapar
 
+- Dosyayı içeri aldığınızda hangi aralığın analiz edileceğini sorar: videoyu (ses dosyasında dalga formunu) oynatıp başlangıcı ve bitişi işaretlersiniz, çubuktan sürükleyebilir ya da zamanları elle yazabilirsiniz. Yalnız seçilen aralık ayrıştırılır, yazıya dökülür ve düzenlenir. Tüm dosya için "Tüm dosyayı analiz et" düğmesi vardır; analiz ayarları ekranındaki "Aralığı değiştir" ile başka bir aralık seçilir.
 - Videodan veya ses dosyasından arka plan sesini ayırır.
 - Karakterleri otomatik bulur, her birinin ses örneğini ve transkriptini çıkarır.
 - Her karaktere ayrı bir ses kanalı çıkarır. Aynı anda konuşulan yerleri (iki replik aynı aralıkta, farklı karakterler) MossFormer2 ile bölüp kanallara dağıtır; bir repliği dublajlamak ötekinin sesini silmez. Sesler yanlış karakterlere giderse repliğin altındaki "Sesleri değiştir" ile düzeltilir. Bir ayırma hattı seçiliyse (örn. `pyannote/speaker-diarization-community-1`, Hugging Face'te koşulları kabul edip `.venv/bin/hf download pyannote/speaker-diarization-community-1` ile indirilir) konuşmacılar sesten bulunur, kelimeler konuşmacılara atanır ve çakışmalar kendiliğinden ayrılıp ayrı yazıya dökülür; hat seçili değilse ikinci repliği siz eklersiniz. Eski veya gürültülü kayıtlarda ayırma kusurlu olabilir, sesler birbirine sızabilir. Model ilk kullanımda indirilir (670 MB).
@@ -62,6 +63,7 @@ Model dosyalarının kendi lisansları vardır; ticari kullanımdan önce kontro
 - Metin çıkarma için faster-whisper, karakter ayırma için pyannote ses izi ya da diarization modeli gerekir. Aynı anda konuşanları ayırmak için MossFormer2 iki konuşmacı modeli (`last_best_checkpoint.pt`) kullanılır.
 - Ayarlar `~/Library/Application Support/voicecast/settings.json` dosyasında tutulur.
 - Çok kısa replikler yanlış karaktere gidebilir. Replik listesinden karakteri değiştirebilir veya iki karakteri birleştirebilirsiniz.
+- Proje klasörü, başka bir aralık seçebilmeniz için dosyanın tamamının sesini (`source.wav`) ve videosunu (`preview.mp4`) da tutar. Seçilen aralığın sesi ve videosu ayrıca yazılır, yani aralık seçilen projeler dosyanın bir kopyası kadar daha yer kaplar.
 - Kayıt alırken kulaklık takın, yoksa fon sesi mikrofona girer.
 - Bir başkasının sesine dönüştürme yaparken o kişinin ve eserin hak sahibinin iznini alın.
 

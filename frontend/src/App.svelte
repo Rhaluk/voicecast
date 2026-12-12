@@ -3,26 +3,50 @@
   import { Events } from "@wailsio/runtime";
   import Home from "./lib/Home.svelte";
   import Icon from "./lib/Icon.svelte";
+  import RangePick from "./lib/RangePick.svelte";
   import Settings from "./lib/Settings.svelte";
   import Setup from "./lib/Setup.svelte";
   import Studio from "./lib/Studio.svelte";
   import CharacterExport from "./lib/CharacterExport.svelte";
-  import { Service, app, asProject, errorText, notify, run } from "./lib/app.svelte";
+  import { Service, app, asProject, clock, errorText, media, notify, run, type Project } from "./lib/app.svelte";
   import { player, type Monitor } from "./lib/player.svelte";
 
   let reanalyzing = $state(false);
+  let repicking = $state(false); // "Aralığı değiştir" was pressed
+  let range = $state<{ start: number; end: number } | null>(null); // the part the user confirmed
 
-  const inStudio = $derived(!!app.project?.analyzed && !reanalyzing);
+  const unanalyzed = $derived(!!app.project && !app.project.analyzed);
+  // The picker comes before any analysis, and whenever the user asks for another part.
+  const picking = $derived(!!app.project && (repicking || (unanalyzed && !range)) && !app.busy);
+  const inStudio = $derived(!!app.project?.analyzed && !reanalyzing && !picking);
   const monitors: { id: Monitor; label: string; icon: "film-strip" | "music-notes" | "user-sound" }[] = [
     { id: "original", label: "Orijinal", icon: "film-strip" },
     { id: "background", label: "Fon", icon: "music-notes" },
     { id: "dub", label: "Dublaj", icon: "user-sound" },
   ];
 
+  /** The part of the file a project covers; projects from before the picker cover all of it. */
+  function partOf(p: Project) {
+    const total = p.sourceDuration || p.duration;
+    return { start: p.rangeStart ?? 0, end: p.rangeEnd > 0 ? p.rangeEnd : total };
+  }
+
+  /** The header names the covered part, unless it is the whole file. */
+  function partLabelOf(p: Project | null): string {
+    if (!p) return "";
+    const part = partOf(p);
+    if (part.start <= 0.05 && part.end >= (p.sourceDuration || p.duration) - 0.05) return "";
+    return `${clock(part.start)} – ${clock(part.end)}`;
+  }
+
+  const partLabel = $derived(partLabelOf(app.project));
+
   async function importFile(path: string) {
     const project = await run("Dosya hazırlanıyor", () => Service.ImportMedia(path));
     if (project) {
       reanalyzing = false;
+      repicking = false;
+      range = null;
       app.project = asProject(project);
     }
   }
@@ -35,6 +59,8 @@
   function close() {
     app.project = null;
     reanalyzing = false;
+    repicking = false;
+    range = null;
   }
 
   onMount(() => {
@@ -67,6 +93,9 @@
     {#if app.project}
       <button class="quiet" onclick={close}><Icon name="caret-left" />Projeler</button>
       <span class="title ellipsis">{app.project.name}</span>
+      {#if inStudio && partLabel}
+        <span class="dim num range" title="Analiz edilen aralık">{partLabel}</span>
+      {/if}
     {:else}
       <span class="title brand"><Icon name="user-sound" size={20} />VoiceCast</span>
     {/if}
@@ -95,8 +124,24 @@
 
   {#if !app.project}
     <Home onimport={importFile} />
+  {:else if picking}
+    <RangePick
+      src={media(app.project.preview || "source.wav")}
+      duration={app.project.sourceDuration || app.project.duration}
+      initial={range ?? partOf(app.project)}
+      onpick={(start, end) => {
+        range = { start, end };
+        repicking = false;
+      }}
+      oncancel={reanalyzing || app.project.analyzed ? () => (repicking = false) : close}
+    />
   {:else if !inStudio}
-    <Setup oncancel={reanalyzing ? () => (reanalyzing = false) : null} ondone={() => (reanalyzing = false)} />
+    <Setup
+      range={range}
+      onback={() => (repicking = true)}
+      oncancel={reanalyzing ? () => (reanalyzing = false) : null}
+      ondone={() => (reanalyzing = false)}
+    />
   {:else}
     {#key app.project.id}
       <Studio onreanalyze={() => (reanalyzing = true)} />
@@ -144,6 +189,7 @@
   }
   header button, header label, .segmented { --wails-draggable: no-drag; }
   .title { font-weight: 600; font-size: 14px; max-width: 260px; }
+  .range { font: 600 12px var(--narrow); }
   .brand { display: flex; align-items: center; gap: 8px; }
   .segmented { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--panel); }
   .segmented button { height: 28px; border: 0; background: transparent; color: var(--dim); }

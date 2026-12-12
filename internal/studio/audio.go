@@ -86,18 +86,48 @@ func probe(path string) (mediaInfo, error) {
 	return info, nil
 }
 
-// prepareVideo returns the name of a copy of the video that the webview can
-// play, converting it only when the format needs it.
-func prepareVideo(source, dir, codec string) (string, error) {
+// prepareVideo copies the whole video into the project as a file the webview
+// can play, converting it only when the format needs it. name is the base name
+// inside the project, without the extension.
+func prepareVideo(source, dir, codec, name string) (string, error) {
 	ext := strings.ToLower(filepath.Ext(source))
 	playable := (codec == "h264" || codec == "hevc") && (ext == ".mp4" || ext == ".mov" || ext == ".m4v")
 	if playable {
-		name := "video" + ext
-		return name, copyFile(source, filepath.Join(dir, name))
+		file := name + ext
+		return file, copyFile(source, filepath.Join(dir, file))
 	}
-	return "video.mp4", ffmpeg("-i", source, "-map", "0:v:0", "-map", "0:a:0",
+	return name + ".mp4", ffmpeg("-i", source, "-map", "0:v:0", "-map", "0:a:0",
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:a", "aac", filepath.Join(dir, "video.mp4"))
+		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:a", "aac", filepath.Join(dir, name+".mp4"))
+}
+
+// trimAudio writes the part between start and end of a file as the stereo
+// soundtrack the engine reads.
+func trimAudio(from, to string, start, end float64) error {
+	return ffmpeg("-ss", num(start), "-i", from, "-t", num(end-start), "-vn",
+		"-ac", "2", "-ar", "44100", to)
+}
+
+// trimVideo writes the part between start and end of a playable video as
+// another playable video.
+func trimVideo(from, to string, start, end float64) error {
+	return ffmpeg("-ss", num(start), "-i", from, "-t", num(end-start),
+		"-map", "0:v:0", "-map", "0:a:0?",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+		"-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:a", "aac", to)
+}
+
+// shareFile gives a file a second name without copying its bytes, so a whole
+// file project costs no extra space. Filesystems without links get a real copy.
+func shareFile(from, to string) error {
+	if filepath.Clean(from) == filepath.Clean(to) {
+		return nil
+	}
+	os.Remove(to)
+	if err := os.Link(from, to); err == nil {
+		return nil
+	}
+	return copyFile(from, to)
 }
 
 func copyFile(from, to string) error {

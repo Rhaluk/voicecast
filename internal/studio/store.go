@@ -80,19 +80,33 @@ type Take struct {
 
 // Project is everything known about one imported video or audio file.
 type Project struct {
-	ID         string      `json:"id"`
-	Name       string      `json:"name"`
-	CreatedAt  string      `json:"createdAt"`
-	Duration   float64     `json:"duration"`
-	Video      string      `json:"video"`
-	Language   string      `json:"language"`
-	Method     string      `json:"method"`
-	Analyzed   bool        `json:"analyzed"`
-	Characters []Character `json:"characters"`
-	Lines      []Line      `json:"lines"`
-	Takes      []Take      `json:"takes"`
-	Channels   bool        `json:"channels"`         // character channels match the lines
-	Notice     string      `json:"notice,omitempty"` // told to the user once, not saved
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	CreatedAt      string      `json:"createdAt"`
+	Duration       float64     `json:"duration"` // length of the analyzed part
+	Video          string      `json:"video"`    // playable video of the analyzed part
+	Source         string      `json:"source"`   // the imported file; it may have moved since
+	Preview        string      `json:"preview"`  // playable copy of the whole file, for choosing the part
+	SourceDuration float64     `json:"sourceDuration"`
+	RangeStart     float64     `json:"rangeStart"` // where the analyzed part begins in the file
+	RangeEnd       float64     `json:"rangeEnd"`
+	Language       string      `json:"language"`
+	Method         string      `json:"method"`
+	Analyzed       bool        `json:"analyzed"`
+	Characters     []Character `json:"characters"`
+	Lines          []Line      `json:"lines"`
+	Takes          []Take      `json:"takes"`
+	Channels       bool        `json:"channels"`         // character channels match the lines
+	Notice         string      `json:"notice,omitempty"` // told to the user once, not saved
+}
+
+// wholeFile is the length of the imported file; projects saved before the range
+// picker existed only know their own length.
+func (p *Project) wholeFile() float64 {
+	if p.SourceDuration > 0 {
+		return p.SourceDuration
+	}
+	return p.Duration + p.RangeStart
 }
 
 // Summary is a project as shown in the project list.
@@ -227,7 +241,7 @@ func (s *store) list() ([]Summary, error) {
 		}
 		out = append(out, Summary{
 			ID: p.ID, Name: p.Name, CreatedAt: p.CreatedAt, Duration: p.Duration,
-			Characters: len(p.Characters), HasVideo: p.Video != "",
+			Characters: len(p.Characters), HasVideo: p.Video != "" || p.Preview != "",
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })

@@ -201,6 +201,13 @@ func (s *Service) PickMedia() (string, error) {
 		PromptForSingleSelection()
 }
 
+// The whole soundtrack is kept under its own name, so any part of the file can
+// be analyzed later without going back to the original file.
+const fullAudio = "source.wav"
+
+// shortestRange is the least the engine can work with.
+const shortestRange = 0.5
+
 // ImportMedia copies a video or audio file into a new project.
 func (s *Service) ImportMedia(path string) (*Project, error) {
 	info, err := probe(path)
@@ -211,10 +218,13 @@ func (s *Service) ImportMedia(path string) (*Project, error) {
 		return nil, errors.New("bu dosyada ses kanalı yok")
 	}
 	p := &Project{
-		ID:        newID(),
-		Name:      strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)),
-		CreatedAt: time.Now().Format(time.RFC3339),
-		Duration:  info.Duration,
+		ID:             newID(),
+		Name:           strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)),
+		CreatedAt:      time.Now().Format(time.RFC3339),
+		Duration:       info.Duration,
+		Source:         path,
+		SourceDuration: info.Duration,
+		RangeEnd:       info.Duration,
 	}
 	dir, err := s.store.dir(p.ID)
 	if err != nil {
@@ -229,12 +239,14 @@ func (s *Service) ImportMedia(path string) (*Project, error) {
 	}
 
 	s.report("Dosya hazırlanıyor", 0.1)
-	if err := ffmpeg("-i", path, "-vn", "-map", "0:a:0", "-ac", "2", "-ar", "44100", filepath.Join(dir, "audio.wav")); err != nil {
+	if err := ffmpeg("-i", path, "-vn", "-map", "0:a:0", "-ac", "2", "-ar", "44100", filepath.Join(dir, fullAudio)); err != nil {
 		return fail(err)
 	}
 	if info.VideoCodec != "" {
+		// The window plays the whole file to choose the part from; the engine
+		// later reads only the chosen part.
 		s.report("Video hazırlanıyor", 0.4)
-		if p.Video, err = prepareVideo(path, dir, info.VideoCodec); err != nil {
+		if p.Preview, err = prepareVideo(path, dir, info.VideoCodec, "preview"); err != nil {
 			return fail(err)
 		}
 	}
@@ -242,6 +254,137 @@ func (s *Service) ImportMedia(path string) (*Project, error) {
 		return fail(err)
 	}
 	return p, nil
+}
+
+// cut is the part of a file the project works on: the engine reads audio.wav
+// and the window plays video, both starting at zero.
+type cut struct {
+	audio   string // inside the project
+	video   string // empty when the file has no picture
+	preview string // whole file video, kept for choosing another part later
+	start   float64
+	end     float64
+	total   float64 // length of the whole file
+	length  float64 // length of the chosen part
+}
+
+// sourceAudio returns the whole soundtrack of the project. Projects from an
+// earlier version kept it under the name the engine uses, so it is renamed once;
+// when it is gone, the imported file is read again.
+func sourceAudio(dir string, p *Project) (string, error) {
+	whole := filepath.Join(dir, fullAudio)
+	if _, err := os.Stat(whole); err == nil {
+		return whole, nil
+	}
+	old := filepath.Join(dir, "audio.wav")
+	if _, err := os.Stat(old); err == nil {
+		return whole, os.Rename(old, whole)
+	}
+	if p.Source != "" {
+		if _, err := os.Stat(p.Source); err == nil {
+			return whole, ffmpeg("-i", p.Source, "-vn", "-map", "0:a:0", "-ac", "2", "-ar", "44100", whole)
+		}
+	}
+	return "", errors.New("projenin ses dosyası bulunamadı. Dosyayı yeniden içe aktarın")
+}
+
+// wholeVideo returns the name of a copy of the entire video, so a new part can
+// be cut from it. Empty means the project has no video at all.
+func wholeVideo(dir string, p *Project) (string, error) {
+	if p.Preview != "" {
+		if _, err := os.Stat(filepath.Join(dir, p.Preview)); err == nil {
+			return p.Preview, nil
+		}
+	}
+	if p.Source != "" {
+		// The copy is gone; it can be made again from the file it came from.
+		if info, err := probe(p.Source); err == nil && info.VideoCodec != "" {
+			if name, err := prepareVideo(p.Source, dir, info.VideoCodec, "preview"); err == nil {
+				return name, nil
+			}
+		}
+	}
+	if p.Video == "" {
+		if p.Preview != "" {
+			return "", errors.New("videonun tamamı bulunamadı. Dosyayı yeniden içe aktarın")
+		}
+		return "", nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, p.Video)); err != nil {
+		return "", errors.New("videonun tamamı bulunamadı. Dosyayı yeniden içe aktarın")
+	}
+	// Projects from an earlier version kept the whole file as the video.
+	name := "preview" + strings.ToLower(filepath.Ext(p.Video))
+	if err := os.Rename(filepath.Join(dir, p.Video), filepath.Join(dir, name)); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// cutRange cuts the chosen part of the file out, so the engine and the window
+// work on that part alone.
+func (s *Service) cutRange(dir string, p *Project, start, end float64) (cut, error) {
+	out := cut{audio: "audio.wav", total: p.wholeFile()}
+	if out.total <= 0 {
+		return out, errors.New("dosyanın uzunluğu bilinmiyor. Dosyayı yeniden içe aktarın")
+	}
+	if end <= 0 { // no range given: the whole file
+		start, end = 0, out.total
+	}
+	out.start, out.end = clamp(start, 0, out.total), clamp(end, 0, out.total)
+	// Handles dragged to both edges mean the whole file, without a cut.
+	whole := out.start < 0.05 && out.end > out.total-0.05
+	if whole {
+		out.start, out.end = 0, out.total
+	}
+	if out.end-out.start < shortestRange {
+		return out, fmt.Errorf("aralık çok kısa; bitiş, başlangıçtan en az %.1f saniye sonra olmalı", shortestRange)
+	}
+
+	source, err := sourceAudio(dir, p)
+	if err != nil {
+		return out, err
+	}
+	audio := filepath.Join(dir, out.audio)
+	if whole {
+		err = shareFile(source, audio)
+	} else {
+		s.report("Seçilen aralık hazırlanıyor", 0.05)
+		err = trimAudio(source, audio, out.start, out.end)
+	}
+	if err != nil {
+		return out, err
+	}
+	out.length = out.end - out.start
+	if info, err := probe(audio); err == nil && info.Duration > 0 {
+		out.length = info.Duration
+	}
+
+	out.preview, err = wholeVideo(dir, p)
+	if err != nil {
+		return out, err
+	}
+	switch {
+	case out.preview == "" && p.Video == "":
+		return out, nil // the file has no picture
+	case out.preview == "":
+		// Only the video is left, and it is still the whole file.
+		out.video = p.Video
+		return out, nil
+	case whole:
+		out.video = "video" + strings.ToLower(filepath.Ext(out.preview))
+		return out, shareFile(filepath.Join(dir, out.preview), filepath.Join(dir, out.video))
+	}
+	s.report("Video kesiliyor", 0.15)
+	trimmed := filepath.Join(dir, "video.trim.mp4")
+	if err := trimVideo(filepath.Join(dir, out.preview), trimmed, out.start, out.end); err != nil {
+		return out, err
+	}
+	if err := os.Remove(filepath.Join(dir, "video.mp4")); err != nil && !os.IsNotExist(err) {
+		return out, err
+	}
+	out.video = "video.mp4"
+	return out, os.Rename(trimmed, filepath.Join(dir, out.video))
 }
 
 type analysis struct {
@@ -252,9 +395,15 @@ type analysis struct {
 	Warning    string      `json:"warning"`
 }
 
-// Analyze separates the background, transcribes and finds the characters.
-// numSpeakers 0 means detect automatically. Existing takes are discarded.
-func (s *Service) Analyze(id string, numSpeakers int, language, model string) (*Project, error) {
+// Analyze separates the background, transcribes and finds the characters in the
+// part of the file between start and end. numSpeakers 0 means detect
+// automatically, and a range of the whole file means all of it. Existing takes
+// are discarded.
+func (s *Service) Analyze(id string, numSpeakers int, language, model string, start, end float64) (*Project, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return nil, err
+	}
 	dir, err := s.store.dir(id)
 	if err != nil {
 		return nil, err
@@ -264,6 +413,10 @@ func (s *Service) Analyze(id string, numSpeakers int, language, model string) (*
 		model = settings.TranscribeModel
 	}
 	if err := os.RemoveAll(filepath.Join(dir, "tracks")); err != nil {
+		return nil, err
+	}
+	part, err := s.cutRange(dir, p, start, end)
+	if err != nil {
 		return nil, err
 	}
 	var result analysis
@@ -280,6 +433,9 @@ func (s *Service) Analyze(id string, numSpeakers int, language, model string) (*
 		nameCharacters(result.Characters)
 		p.Language, p.Method = result.Language, result.Method
 		p.Characters, p.Lines, p.Takes = result.Characters, result.Lines, nil
+		p.Duration, p.Video = part.length, part.video
+		p.Preview, p.SourceDuration = part.preview, part.total
+		p.RangeStart, p.RangeEnd = part.start, part.end
 		p.Analyzed = true
 		os.RemoveAll(filepath.Join(dir, "takes"))
 		return os.MkdirAll(filepath.Join(dir, "takes"), 0o755)

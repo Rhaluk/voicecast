@@ -3,12 +3,40 @@
   import { Service, app, asProject, clock, errorText, notify, run } from "./app.svelte";
   import { LANGUAGES, type LocalModel } from "./models";
 
-  let { oncancel, ondone }: { oncancel: (() => void) | null; ondone: () => void } = $props();
+  let {
+    range,
+    onback,
+    oncancel,
+    ondone,
+  }: {
+    range: { start: number; end: number } | null; // the part the picker confirmed
+    onback: () => void;
+    oncancel: (() => void) | null;
+    ondone: () => void;
+  } = $props();
 
   let speakers = $state(0);
   let language = $state("");
   let model = $state("");
   let models = $state<LocalModel[]>([]);
+
+  const total = $derived(app.project!.sourceDuration || app.project!.duration);
+  // A fresh import has no video for the analysis yet, only the copy to pick from.
+  const hasVideo = $derived(!!(app.project!.video || app.project!.preview));
+  // The part this run covers: the picker's choice, else what the project already had.
+  const part = $derived(
+    range ?? {
+      start: app.project!.rangeStart ?? 0,
+      end: app.project!.rangeEnd > 0 ? app.project!.rangeEnd : total,
+    },
+  );
+  const whole = $derived(part.start <= 0.05 && part.end >= total - 0.05);
+
+  const sentence = $derived(
+    whole
+      ? `Dosyanın tamamı (${clock(total)}) analiz edilir.`
+      : `Dosyanın ${clock(part.start)} – ${clock(part.end)} arası (${clock(part.end - part.start)}) analiz edilir.`,
+  );
 
   // Start from the saved settings, and again after the settings screen closes.
   $effect(() => {
@@ -25,7 +53,7 @@
   async function analyze() {
     const project = await run(
       "Analiz başlıyor",
-      () => Service.Analyze(app.project!.id, speakers, language, model),
+      () => Service.Analyze(app.project!.id, speakers, language, model, part.start, part.end),
       true,
     );
     if (project) {
@@ -37,9 +65,9 @@
 
 <div class="setup">
   <div class="box">
-    <Icon name={app.project!.video ? "file-video" : "file-audio"} size={34} />
+    <Icon name={hasVideo ? "file-video" : "file-audio"} size={34} />
     <h1 class="ellipsis">{app.project!.name}</h1>
-    <p class="dim">{clock(app.project!.duration)}. Arka plan sesi ayrılır, konuşmalar yazıya dökülür ve karakterler bulunur.</p>
+    <p class="dim">{sentence} Arka plan sesi ayrılır, konuşmalar yazıya dökülür ve karakterler bulunur.</p>
 
     <div class="fields">
       <label for="speakers">Karakter sayısı</label>
@@ -67,9 +95,12 @@
         {/if}
       </select>
     </div>
-    <button class="quiet" onclick={() => (app.settingsOpen = true)}>
-      <Icon name="gear-six" />Model ayarları
-    </button>
+    <div class="row">
+      <button class="quiet" onclick={() => (app.settingsOpen = true)}>
+        <Icon name="gear-six" />Model ayarları
+      </button>
+      <button class="quiet" onclick={onback} disabled={!!app.busy}><Icon name="arrows-left-right" />Aralığı değiştir</button>
+    </div>
 
     {#if app.project!.analyzed}
       <p class="warn row"><Icon name="warning-circle" />Yeniden analiz, bu projedeki tüm kayıtları ve düzeltmeleri siler.</p>
