@@ -53,8 +53,19 @@ DIARIZE_DEFAULTS = {
     # Shorter lines cannot found a character; they join the closest one. Keep it
     # low: in an argument most lines are short.
     "minSeconds": 0.4,
+    # Every line counts for its length raised to this power, short ones less than long ones (k-means on
+    # the voice prints). 0 goes back to grouping by the threshold and minSeconds.
+    "weightPower": 1.0,
+    "countBy": "silhouette",
+    "maxSpeakers": 8,
+    "speakerCost": 0.0,
     # Splits people who speak at the same time.
     "separatorModel": channels.SEPARATOR,
+    # Its segmentation network finds where people talk together, so only those places are separated.
+    # Empty, or not downloaded: every second of speech is separated, many times slower.
+    "overlapDetector": "pyannote/speaker-diarization-community-1",
+    # Seconds of context around each stretch the detector points at, for the separator.
+    "overlapPad": 0.4,
     "device": "auto",
 }
 
@@ -396,10 +407,49 @@ def _merge_spans(spans, max_gap=0.5):
     return merged
 
 
-def _find_overlap_regions(wave, sep_model, embed_model):
-    """Detect intervals where two distinct voices speak simultaneously."""
+def overlap_hints(wave, repo, device="auto", step=0.5):
+    """Stretches where the segmentation network of a diarization pipeline hears two people at once,
+    or None when the network is not there. It runs hundreds of times faster than the separator,
+    so the separator only has to listen where this points."""
+    if not repo:
+        return None
+    try:
+        pipeline = load_pipeline(repo, device)
+        pipeline.segmentation_step = step
+        scores = pipeline.get_segmentations({"waveform": wave[None].float(), "sample_rate": SR})
+    except Exception:
+        traceback.print_exc()
+        return None
+    chunks, frames, _ = scores.data.shape
+    frame = scores.sliding_window.duration / frames
+    votes = np.zeros(int(np.ceil(len(wave) / SR / frame)) + frames + 2)
+    seen = np.zeros_like(votes)
+    for chunk in range(chunks):
+        first = int(round(chunk * scores.sliding_window.step / frame))
+        votes[first : first + frames] += (scores.data[chunk] > 0.5).sum(axis=1) >= 2
+        seen[first : first + frames] += 1
+    together = votes / np.maximum(seen, 1) >= 0.5
+    spans, i = [], 0
+    while i < len(together):
+        if not together[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(together) and together[j]:
+            j += 1
+        spans.append((i * frame, j * frame))
+        i = j
+    return [(a, b) for a, b in _merge_spans(spans, max_gap=0.3) if b - a >= 0.2]
+
+
+def _find_overlap_regions(wave, sep_model, embed_model, hints=None, pad=0.75):
+    """Detect intervals where two distinct voices speak simultaneously.
+    With hints, only the stretches around them are separated; without, all speech is."""
     total = len(wave) / SR
-    spans = _merge_spans(speech_regions(wave), max_gap=0.5)
+    if hints is not None:
+        spans = _merge_spans([(max(0.0, a - pad), min(total, b + pad)) for a, b in hints], max_gap=0.5)
+    else:
+        spans = _merge_spans(speech_regions(wave), max_gap=0.5)
     if not spans:
         return []
 
@@ -448,32 +498,47 @@ def _find_overlap_regions(wave, sep_model, embed_model):
 
 def transcribe_overlaps(wave, base_lines, detected_lang, model, beam_size, device, options):
     """Replace mixed-audio lines inside overlaps with dual-channel transcripts."""
-    regions = _find_overlap_regions(wave, options["separatorModel"], options["embeddingModel"])
+    hints = overlap_hints(wave, options["overlapDetector"], options.get("device", "auto"))
+    regions = _find_overlap_regions(wave, options["separatorModel"], options["embeddingModel"], hints, options["overlapPad"])
     if not regions:
         return base_lines, {}
 
     pad = 0.25
-    sep_entries = []
-    accepted = []
+    # One recognizer call per channel for all regions together: a call costs about a second whatever
+    # its length, and a film has thousands of regions.
+    cuts = []
     for ov_start, ov_end, span_start, v0, v1 in regions:
         span_dur = len(v0) / SR
-        local_a = max(0.0, ov_start - span_start - pad)
-        local_b = min(span_dur, ov_end - span_start + pad)
+        cuts.append((max(0.0, ov_start - span_start - pad), min(span_dur, ov_end - span_start + pad)))
+    gap = np.zeros(int(1.0 * SR), dtype="float32")
+    spoken = []  # per channel, per region: words in the time of the whole recording
+    for channel in (0, 1):
+        parts, starts, cursor = [], [], 0.0
+        for region, (local_a, local_b) in zip(regions, cuts):
+            piece = np.asarray(region[3 + channel][int(local_a * SR) : int(local_b * SR)], dtype="float32")
+            starts.append(cursor)
+            parts += [piece, gap]
+            cursor += (len(piece) + len(gap)) / SR
+        words, _ = transcribe(torch.from_numpy(np.concatenate(parts)), detected_lang, model, beam_size, vad=True, device=device)
+        per_region = [[] for _ in regions]
+        for word in words:
+            middle = (word["start"] + word["end"]) / 2
+            index = max(i for i, start in enumerate(starts) if start <= middle or i == 0)
+            offset = regions[index][2] + cuts[index][0] - starts[index]
+            per_region[index].append({**word, "start": word["start"] + offset, "end": word["end"] + offset})
+        spoken.append(per_region)
+
+    sep_entries = []
+    accepted = []
+    for index, (ov_start, ov_end, span_start, v0, v1) in enumerate(regions):
         heard = []
-        for v in (v0, v1):
+        for channel, v in enumerate((v0, v1)):
             found = []
-            piece = torch.from_numpy(v[int(local_a * SR) : int(local_b * SR)].copy())
-            if len(piece) >= int(0.2 * SR):
-                words, _ = transcribe(piece, detected_lang, model, beam_size, vad=False, device=device)
-                offset = span_start + local_a
-                for w in words:
-                    w["start"] += offset
-                    w["end"] += offset
-                for line in split_lines(words):
-                    if line["end"] > ov_start - 0.1 and line["start"] < ov_end + 0.1:
-                        la = max(0, int((line["start"] - span_start) * SR))
-                        lb = min(len(v), int((line["end"] - span_start) * SR))
-                        found.append((line, torch.from_numpy(v[la:lb].copy()) if lb > la else None))
+            for line in split_lines(spoken[channel][index]):
+                if line["end"] > ov_start - 0.1 and line["start"] < ov_end + 0.1:
+                    la = max(0, int((line["start"] - span_start) * SR))
+                    lb = min(len(v), int((line["end"] - span_start) * SR))
+                    found.append((line, torch.from_numpy(v[la:lb].copy()) if lb > la else None))
             heard.append(found)
         texts = [" ".join(line["text"] for line, _ in found) for found in heard]
         # One voice heard twice is not an overlap.
@@ -543,15 +608,57 @@ def cluster_lines(wave, lines, num_speakers, options, clean_waves=None):
         clustering = AgglomerativeClustering(
             n_clusters=None, distance_threshold=options["threshold"], metric="cosine", linkage="average"
         )
+    if options["weightPower"] > 0 and (num_speakers > 1 or num_speakers == 0):
+        return weighted_clusters(vectors, lengths, num_speakers, options)
     found = clustering.fit_predict(vectors[anchors])
+    count = found.max() + 1
 
-    centroids = np.stack([vectors[anchors][found == c].mean(axis=0) for c in range(found.max() + 1)])
-    centroids /= np.linalg.norm(centroids, axis=1, keepdims=True)
+    def centers(labels, members):
+        out = np.stack([vectors[members][labels[members] == c].mean(axis=0) for c in range(count)])
+        return out / np.linalg.norm(out, axis=1, keepdims=True)
 
     # Short or odd lines go to the closest speaker.
-    labels = (vectors @ centroids.T).argmax(axis=1)
+    labels = np.zeros(len(lines), dtype=int)
     labels[anchors] = found
+    scores = vectors @ centers(labels, anchors).T
+    labels = scores.argmax(axis=1)
+    labels[anchors] = found
+
     return labels.tolist()
+
+
+def weighted_clusters(vectors, lengths, num_speakers, options):
+    """Speakers by k-means on the voice prints of all lines, a long line counting more than a short one.
+    Without a number of speakers, the number with the clearest separation is taken."""
+    from sklearn.cluster import KMeans
+    from sklearn.metrics import silhouette_score
+
+    weights = np.clip(lengths, 0.3, 3.0) ** options["weightPower"]
+
+    def fit(k):
+        return KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(vectors, sample_weight=weights)
+
+    if num_speakers > 0:
+        return fit(min(num_speakers, len(vectors))).tolist()
+    if options["countBy"] == "threshold":
+        # As many speakers as the longer half of the lines show at the cosine distance of the setting.
+        from sklearn.cluster import AgglomerativeClustering
+
+        longer = np.where(lengths >= np.median(lengths))[0]
+        if len(longer) >= 2:
+            groups = AgglomerativeClustering(
+                n_clusters=None, distance_threshold=options["threshold"], metric="cosine", linkage="average"
+            ).fit_predict(vectors[longer])
+            return fit(min(max(int(groups.max()) + 1, 2), len(vectors))).tolist()
+    best, best_score = np.zeros(len(vectors), dtype=int), -1.0
+    for k in range(2, min(options["maxSpeakers"], len(vectors) - 1) + 1):
+        labels = fit(k)
+        if len(set(labels)) < 2:
+            continue
+        quality = silhouette_score(vectors, labels, metric="cosine") - options["speakerCost"] * k
+        if quality > best_score:
+            best, best_score = labels, quality
+    return best.tolist()
 
 
 def load_pipeline(name, device="auto"):

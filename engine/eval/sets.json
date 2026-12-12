@@ -1,0 +1,234 @@
+{
+ "tr-conv1": {
+  "kind": "synthetic",
+  "language": "tr",
+  "dataset": "ysdede/commonvoice_17_tr_fixed",
+  "seed": 1,
+  "picks": {
+   "A": [
+    2,
+    8
+   ],
+   "B": [
+    23,
+    29
+   ],
+   "C": [
+    75,
+    81
+   ],
+   "D": [
+    120,
+    126
+   ]
+  }
+ },
+ "tr-conv2": {
+  "kind": "synthetic",
+  "language": "tr",
+  "dataset": "ysdede/commonvoice_17_tr_fixed",
+  "seed": 2,
+  "picks": {
+   "A": [
+    31,
+    37
+   ],
+   "B": [
+    111,
+    117
+   ],
+   "C": [
+    312,
+    318
+   ],
+   "D": [
+    248,
+    254
+   ]
+  }
+ },
+ "tr-conv3": {
+  "kind": "synthetic",
+  "language": "tr",
+  "dataset": "ysdede/commonvoice_17_tr_fixed",
+  "seed": 3,
+  "picks": {
+   "A": [
+    62,
+    68
+   ],
+   "B": [
+    342,
+    348
+   ],
+   "C": [
+    206,
+    212
+   ],
+   "D": [
+    23,
+    29
+   ]
+  }
+ },
+ "tr-room1": {
+  "kind": "synthetic",
+  "language": "tr",
+  "dataset": "ysdede/commonvoice_17_tr_fixed",
+  "seed": 11,
+  "augment": true,
+  "speakers": 4,
+  "clips": 6
+ },
+ "tr-room2": {
+  "kind": "synthetic",
+  "language": "tr",
+  "dataset": "ysdede/commonvoice_17_tr_fixed",
+  "seed": 12,
+  "augment": true,
+  "speakers": 4,
+  "clips": 6
+ },
+ "tr-room3": {
+  "kind": "synthetic",
+  "language": "tr",
+  "dataset": "ysdede/commonvoice_17_tr_fixed",
+  "seed": 13,
+  "augment": true,
+  "speakers": 4,
+  "clips": 6
+ },
+ "ami-es2008a": {
+  "kind": "ami",
+  "language": "en",
+  "meeting": "ES2008a",
+  "start": 180,
+  "length": 160
+ },
+ "ami-is1009a": {
+  "kind": "ami",
+  "language": "en",
+  "meeting": "IS1009a",
+  "start": 240,
+  "length": 100
+ },
+ "en-room1": {
+  "kind": "synthetic",
+  "language": "en",
+  "dataset": "saeedzou/common-voice-17-en-age-gender",
+  "seed": 11,
+  "augment": true,
+  "speakers": 4,
+  "clips": 6,
+  "rows": 1000,
+  "split": "train"
+ },
+ "en-room2": {
+  "kind": "synthetic",
+  "language": "en",
+  "dataset": "saeedzou/common-voice-17-en-age-gender",
+  "seed": 12,
+  "augment": true,
+  "speakers": 4,
+  "clips": 6,
+  "rows": 1000,
+  "split": "train"
+ },
+ "en-room3": {
+  "kind": "synthetic",
+  "language": "en",
+  "dataset": "saeedzou/common-voice-17-en-age-gender",
+  "seed": 13,
+  "augment": true,
+  "speakers": 4,
+  "clips": 6,
+  "rows": 1000,
+  "split": "train"
+ },
+ "tr-long1": {
+  "kind": "synthetic",
+  "language": "tr",
+  "dataset": "ysdede/commonvoice_17_tr_fixed",
+  "seed": 21,
+  "augment": true,
+  "speakers": 4,
+  "clips": 6,
+  "turn": 2
+ },
+ "tr-long2": {
+  "kind": "synthetic",
+  "language": "tr",
+  "dataset": "ysdede/commonvoice_17_tr_fixed",
+  "seed": 22,
+  "augment": true,
+  "speakers": 4,
+  "clips": 6,
+  "turn": 2
+ },
+ "turk-rec01": {
+  "kind": "turnturk",
+  "language": "tr",
+  "rec": "rec01",
+  "people": [
+   "p06",
+   "p03"
+  ],
+  "start": 0,
+  "length": 300
+ },
+ "turk-rec02": {
+  "kind": "turnturk",
+  "language": "tr",
+  "rec": "rec02",
+  "people": [
+   "p04",
+   "p06"
+  ],
+  "start": 0,
+  "length": 300
+ },
+ "turk-rec03": {
+  "kind": "turnturk",
+  "language": "tr",
+  "rec": "rec03",
+  "people": [
+   "p03",
+   "p01"
+  ],
+  "start": 0,
+  "length": 300
+ },
+ "turk-rec04": {
+  "kind": "turnturk",
+  "language": "tr",
+  "rec": "rec04",
+  "people": [
+   "p01",
+   "p02"
+  ],
+  "start": 0,
+  "length": 300
+ },
+ "turk-rec05": {
+  "kind": "turnturk",
+  "language": "tr",
+  "rec": "rec05",
+  "people": [
+   "p05",
+   "p06"
+  ],
+  "start": 0,
+  "length": 300
+ },
+ "turk-rec06": {
+  "kind": "turnturk",
+  "language": "tr",
+  "rec": "rec06",
+  "people": [
+   "p04",
+   "p01"
+  ],
+  "start": 0,
+  "length": 300
+ }
+}
