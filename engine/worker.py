@@ -261,7 +261,7 @@ def _is_transformers_whisper(model_name):
         return False
 
 
-def transcribe_transformers(wave, language, model_name, beam_size=5, vad=True, device="auto"):
+def transcribe_transformers(wave, language, model_name, beam_size=5, vad=False, device="auto"):
     from transformers import pipeline as hf_pipeline
 
     dev = accelerator(device)
@@ -302,7 +302,7 @@ def transcribe_transformers(wave, language, model_name, beam_size=5, vad=True, d
     return words, language or "tr"
 
 
-def transcribe(wave, language, model_name, beam_size=5, vad=True, device="auto"):
+def transcribe(wave, language, model_name, beam_size=5, vad=False, device="auto"):
     if _is_transformers_whisper(model_name):
         return transcribe_transformers(wave, language, model_name, beam_size, vad, device)
 
@@ -339,6 +339,10 @@ def transcribe(wave, language, model_name, beam_size=5, vad=True, device="auto")
         vad_filter=vad,
         beam_size=beam_size,
         condition_on_previous_text=False,
+        # The speech filter cuts quiet or distant voices and the sentences around
+        # them, so it is off by default. Without it, long silences that the model
+        # fills with invented text are skipped instead.
+        hallucination_silence_threshold=None if vad else 2.0,
     )
     words = []
     total = max(len(wave) / SR, 1e-6)
@@ -380,17 +384,147 @@ def split_lines(words, max_gap=0.35, clause_gap=0.10, clause_length=1.5, max_len
 # --- who speaks when -------------------------------------------------------
 
 
+def _merge_spans(spans, max_gap=0.5):
+    merged = []
+    for start, end in spans:
+        if end <= start:
+            continue
+        if merged and start - merged[-1][1] < max_gap:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _find_overlap_regions(wave, sep_model, embed_model):
+    """Detect intervals where two distinct voices speak simultaneously."""
+    total = len(wave) / SR
+    spans = _merge_spans(speech_regions(wave), max_gap=0.5)
+    if not spans:
+        return []
+
+    pieces = []
+    for s0, s1 in spans:
+        count = max(1, int(np.ceil((s1 - s0) / channels.MAX_PIECE)))
+        edges = np.linspace(s0, s1, count + 1)
+        pieces.extend((float(a), float(b)) for a, b in zip(edges, edges[1:]) if b - a >= 0.4)
+
+    sep = cached(f"separator:{sep_model}", lambda: channels.load_separator(sep_model))
+    found = []
+    for s0, s1 in pieces:
+        seg = wave[int(s0 * SR) : int(s1 * SR)].numpy().copy()
+        if len(seg) < int(0.4 * SR):
+            continue
+        try:
+            v0, v1 = channels.separate_pair(sep, seg)
+        except Exception:
+            traceback.print_exc()
+            continue
+
+        r0 = speech_regions(torch.from_numpy(v0))
+        r1 = speech_regions(torch.from_numpy(v1))
+        cands = []
+        for a0, b0 in r0:
+            for a1, b1 in r1:
+                a, b = max(a0, a1), min(b0, b1)
+                if b - a >= 0.30:
+                    cands.append((a, b))
+        for a, b in _merge_spans(sorted(cands), max_gap=0.4):
+            i0, i1 = int(a * SR), min(len(v0), int(b * SR))
+            if i1 - i0 < int(0.30 * SR):
+                continue
+            p0, p1 = v0[i0:i1], v1[i0:i1]
+            rms0 = float(np.sqrt(np.mean(p0 * p0)))
+            rms1 = float(np.sqrt(np.mean(p1 * p1)))
+            if min(rms0, rms1) < 0.005 or min(rms0, rms1) / max(rms0, rms1, 1e-8) < 0.22:
+                continue
+            e0 = embed(torch.from_numpy(p0.copy()), embed_model)
+            e1 = embed(torch.from_numpy(p1.copy()), embed_model)
+            if 1.0 - float(np.dot(e0, e1)) < 0.35:
+                continue
+            found.append((max(0.0, s0 + a), min(total, s0 + b), s0, v0, v1))
+    return found
+
+
+def transcribe_overlaps(wave, base_lines, detected_lang, model, beam_size, device, options):
+    """Replace mixed-audio lines inside overlaps with dual-channel transcripts."""
+    regions = _find_overlap_regions(wave, options["separatorModel"], options["embeddingModel"])
+    if not regions:
+        return base_lines, {}
+
+    pad = 0.25
+    sep_entries = []
+    accepted = []
+    for ov_start, ov_end, span_start, v0, v1 in regions:
+        span_dur = len(v0) / SR
+        local_a = max(0.0, ov_start - span_start - pad)
+        local_b = min(span_dur, ov_end - span_start + pad)
+        heard = []
+        for v in (v0, v1):
+            found = []
+            piece = torch.from_numpy(v[int(local_a * SR) : int(local_b * SR)].copy())
+            if len(piece) >= int(0.2 * SR):
+                words, _ = transcribe(piece, detected_lang, model, beam_size, vad=False, device=device)
+                offset = span_start + local_a
+                for w in words:
+                    w["start"] += offset
+                    w["end"] += offset
+                for line in split_lines(words):
+                    if line["end"] > ov_start - 0.1 and line["start"] < ov_end + 0.1:
+                        la = max(0, int((line["start"] - span_start) * SR))
+                        lb = min(len(v), int((line["end"] - span_start) * SR))
+                        found.append((line, torch.from_numpy(v[la:lb].copy()) if lb > la else None))
+            heard.append(found)
+        texts = [" ".join(line["text"] for line, _ in found) for found in heard]
+        # One voice heard twice is not an overlap.
+        if not texts[0].strip() or not texts[1].strip() or same_words(*texts):
+            continue
+        accepted.append((ov_start, ov_end, span_start, v0, v1))
+        sep_entries += heard[0] + heard[1]
+    regions = accepted
+
+    if not sep_entries:
+        return base_lines, {}
+
+    kept = []
+    for line in base_lines:
+        dur = max(line["end"] - line["start"], 1e-6)
+        mid = 0.5 * (line["start"] + line["end"])
+        replaced = any(
+            (ov_s <= mid <= ov_e) or (max(0.0, min(line["end"], ov_e) - max(line["start"], ov_s)) / dur > 0.5)
+            for ov_s, ov_e, _, _, _ in regions
+        )
+        if not replaced:
+            kept.append((line, None))
+
+    combined = kept + sep_entries
+    combined.sort(key=lambda item: (item[0]["start"], item[0]["end"]))
+
+    merged_lines = []
+    clean_waves = {}
+    for index, (line, clean_slice) in enumerate(combined):
+        lid = f"l{index + 1}"
+        entry = {"id": lid, "start": line["start"], "end": line["end"], "text": line["text"]}
+        merged_lines.append(entry)
+        if clean_slice is not None and len(clean_slice) > 0:
+            clean_waves[lid] = clean_slice
+    return merged_lines, clean_waves
+
+
 def clip(wave, start, end):
     return wave[max(int(start * SR), 0) : max(int(end * SR), 0)]
 
 
-def cluster_lines(wave, lines, num_speakers, options):
+def cluster_lines(wave, lines, num_speakers, options, clean_waves=None):
     """Label every line with a speaker index by comparing voice prints."""
     from sklearn.cluster import AgglomerativeClustering
 
     vectors = []
     for index, line in enumerate(lines):
-        vectors.append(embed(clip(wave, line["start"], line["end"]), options["embeddingModel"]))
+        piece = clean_waves.get(line["id"]) if clean_waves else None
+        if piece is None or len(piece) == 0:
+            piece = clip(wave, line["start"], line["end"])
+        vectors.append(embed(piece, options["embeddingModel"]))
         progress("Karakterler ayrılıyor", 0.80 + 0.15 * (index + 1) / len(lines))
     vectors = np.stack(vectors)
 
@@ -440,17 +574,27 @@ def load_pipeline(name, device="auto"):
     return cached(f"pipeline:{name}:{dev}", build)
 
 
-def pipeline_labels(wave, lines, num_speakers, repo, device="auto"):
-    """Label lines with one of pyannote's own diarization pipelines."""
+def pipeline_turns(wave, num_speakers, repo, device="auto"):
+    """Who speaks when, from one of pyannote's own diarization pipelines.
+
+    Returns two lists of (start, end, name): turns where only one person is
+    counted at a time (for placing words), and all turns, overlaps included."""
     pipeline = load_pipeline(repo, device)
     kwargs = {"num_speakers": num_speakers} if num_speakers > 0 else {}
     output = pipeline({"waveform": wave[None], "sample_rate": SR}, **kwargs)
-    annotation = getattr(output, "speaker_diarization", output)
-    turns = [(t.start, t.end, name) for t, _, name in annotation.itertracks(yield_label=True)]
-
-    names = sorted({name for _, _, name in turns})
-    if not names:
+    everyone = getattr(output, "speaker_diarization", output)
+    single = getattr(output, "exclusive_speaker_diarization", None) or everyone
+    turns = lambda annotation: [(t.start, t.end, name) for t, _, name in annotation.itertracks(yield_label=True)]
+    found = turns(single), turns(everyone)
+    if not found[1]:
         raise RuntimeError("Model hiç konuşmacı bulamadı.")
+    return found
+
+
+def pipeline_labels(wave, lines, num_speakers, repo, device="auto"):
+    """Label lines with one of pyannote's own diarization pipelines."""
+    _, turns = pipeline_turns(wave, num_speakers, repo, device)
+    names = sorted({name for _, _, name in turns})
     labels = []
     for line in lines:
         overlap = dict.fromkeys(names, 0.0)
@@ -460,7 +604,188 @@ def pipeline_labels(wave, lines, num_speakers, repo, device="auto"):
     return labels
 
 
-def assign_characters(wave, lines, num_speakers, options):
+# --- words to speakers -------------------------------------------------------
+
+OVERLAP_MIN = 0.4  # seconds two people must talk together to be split apart
+NEAREST_TURN = 0.6  # a word outside every turn joins one this close
+
+
+def label_words(words, turns):
+    """The speaker of every word: the turn it overlaps most, else the nearest one."""
+    labels = []
+    for word in words:
+        share = {}
+        for start, end, name in turns:
+            both = min(end, word["end"]) - max(start, word["start"])
+            if both > 0:
+                share[name] = share.get(name, 0.0) + both
+        if share:
+            labels.append(max(share, key=share.get))
+            continue
+        mid = (word["start"] + word["end"]) / 2
+        near = min(turns, key=lambda t: max(t[0] - mid, mid - t[1], 0.0))
+        labels.append(near[2] if max(near[0] - mid, mid - near[1], 0.0) <= NEAREST_TURN else None)
+    # A word without a turn takes the speaker of the word before it, a lone
+    # word between two words of one person is theirs too.
+    for i, label in enumerate(labels):
+        if label is None:
+            labels[i] = next((l for l in reversed(labels[:i]) if l), None) or next((l for l in labels[i:] if l), None)
+    for i in range(1, len(words) - 1):
+        brief = words[i]["end"] - words[i]["start"] < 0.4
+        if brief and labels[i - 1] == labels[i + 1] != labels[i]:
+            labels[i] = labels[i - 1]
+    return one_voice_per_sentence(words, labels)
+
+
+def one_voice_per_sentence(words, labels, minority=0.35):
+    """A sentence is said by one person. A few words at its edge that the turn
+    boundaries put on somebody else go back to the main speaker."""
+    start = 0
+    for i in range(len(words)):
+        last = i == len(words) - 1
+        ends = words[i]["text"].rstrip().endswith((".", "?", "!", "…"))
+        pause = not last and words[i + 1]["start"] - words[i]["end"] > 0.7
+        if not (last or ends or pause):
+            continue
+        group = labels[start : i + 1]
+        main = max(set(group), key=group.count)
+        if len(group) > 2 and group.count(main) / len(group) >= 1 - minority:
+            labels[start : i + 1] = [main] * len(group)
+        start = i + 1
+    return labels
+
+
+def speaker_lines(words, labels):
+    """Lines of one person each. Two people talking at once give overlapping lines."""
+    by_speaker = {}
+    for word, label in zip(words, labels):
+        by_speaker.setdefault(label, []).append(word)
+    out = []
+    for label, own in by_speaker.items():
+        others = sorted(w["start"] for l, ws in by_speaker.items() if l != label for w in ws)
+        # Somebody else speaking in the pause between two words ends the line.
+        run, runs = [], []
+        for word in own:
+            if run and any(run[-1]["end"] + 0.05 < t < word["start"] for t in others):
+                runs.append(run)
+                run = []
+            run.append(word)
+        if run:
+            runs.append(run)
+        for chunk in runs:
+            out += [{**line, "speaker": label} for line in split_lines(chunk)]
+    return sorted(out, key=lambda l: (l["start"], l["end"]))
+
+
+def overlap_regions(turns):
+    """Stretches where exactly two people speak together: (start, end, [names])."""
+    points = sorted({t for s, e, _ in turns for t in (s, e)})
+    found = []
+    for a, b in zip(points, points[1:]):
+        who = sorted({n for s, e, n in turns if s <= a and e >= b})
+        if len(who) != 2:
+            continue
+        if found and found[-1][2] == who and a - found[-1][1] < 1e-3:
+            found[-1] = (found[-1][0], b, who)
+        else:
+            found.append((a, b, who))
+    return [r for r in found if r[1] - r[0] >= OVERLAP_MIN]
+
+
+def same_words(a, b):
+    """True when two transcripts say mostly the same thing (one voice heard twice)."""
+    wa, wb = {x.strip(".,!?").lower() for x in a.split()}, {x.strip(".,!?").lower() for x in b.split()}
+    if not wa or not wb:
+        return False
+    return len(wa & wb) / min(len(wa), len(wb)) > 0.5
+
+
+def split_overlaps(wave, words, labels, single, everyone, model, language, beam_size, embedding, options):
+    """Give simultaneous speech to the right people.
+
+    A speech recognizer writes only the louder of two voices speaking at once.
+    Where the diarization finds two people together, a separation network splits
+    the voices and each is transcribed on its own. Where the two halves turn out
+    to say the same thing, nobody overlapped and the words stay as they were."""
+    regions = overlap_regions(everyone)
+    joined = []
+    for start, end, who in regions:
+        if joined and joined[-1][2] == who and start - joined[-1][1] < 1.0:
+            joined[-1] = (joined[-1][0], end, who)
+        else:
+            joined.append((start, end, who))
+    if not joined:
+        return words, labels
+
+    network = cached(f"separator:{options['separatorModel']}", lambda: channels.load_separator(options["separatorModel"]))
+    total = len(wave) / SR
+    spoken = {}
+    for name in {n for _, _, who in joined for n in who}:
+        # What the voice sounds like where nobody else talks.
+        alone = [(s, e) for s, e, n in single if n == name and e - s >= 0.6]
+        alone = [(s, e) for s, e in alone if not any(min(e, oe) - max(s, os_) > 0 for os_, oe, _ in regions)]
+        if alone:
+            spoken[name] = embed(torch.cat([clip(wave, s, e) for s, e in alone][:30]), embedding)
+
+    added, taken = [], []
+    for start, end, who in joined:
+        pad = 1.0
+        a, b = max(0.0, start - pad), min(total, end + pad)
+        pieces = int(np.ceil((b - a) / channels.MAX_PIECE))
+        edges = np.linspace(a, b, pieces + 1)
+        for a, b in zip(edges, edges[1:]):
+            try:
+                voices = channels.separate_pair(network, wave[int(a * SR) : int(b * SR)].numpy().copy())
+            except Exception:
+                traceback.print_exc()
+                continue
+            prints = [embed(torch.from_numpy(v.copy()), embedding) for v in voices]
+            score = lambda i, n: float(np.dot(prints[i], spoken[n])) if n in spoken else 0.0
+            first, second = who
+            if score(1, first) + score(0, second) > score(0, first) + score(1, second):
+                voices = voices[::-1]
+            heard = []
+            for voice in voices:
+                said, _ = transcribe(torch.from_numpy(voice.copy()), language, model, beam_size, True, device=options["device"])
+                heard.append([{**w, "start": w["start"] + a, "end": w["end"] + a} for w in said])
+            text = [" ".join(w["text"] for w in h) for h in heard]
+            if not text[0].strip() or not text[1].strip() or same_words(*text):
+                continue  # one voice only, whatever the diarization thought
+            lo, hi = max(a, start), min(b, end)
+            taken.append((lo, hi))
+            for name, h in zip(who, heard):
+                added += [(w, name) for w in h if lo - 0.05 <= (w["start"] + w["end"]) / 2 <= hi + 0.05]
+    if not taken:
+        return words, labels
+    kept = [
+        (w, l) for w, l in zip(words, labels)
+        if not any(lo <= (w["start"] + w["end"]) / 2 <= hi for lo, hi in taken)
+    ]
+    merged = sorted(kept + added, key=lambda x: x[0]["start"])
+    return [w for w, _ in merged], [l for _, l in merged]
+
+
+def diarized_lines(wave, words, language, model, beam_size, num_speakers, options):
+    """Lines of one speaker each, from the words and a diarization pipeline."""
+    repo, device = options["pipeline"], options.get("device", "auto")
+    try:
+        single, everyone = pipeline_turns(wave, num_speakers, repo, device)
+    except Exception as error:
+        raise RuntimeError(f"Ayırma hattı kullanılamıyor ({repo}): {error}") from error
+    labels = label_words(words, single)
+    progress("Aynı anda konuşmalar ayrılıyor", 0.85)
+    words, labels = split_overlaps(
+        wave, words, labels, single, everyone, model, language, beam_size, options["embeddingModel"], options
+    )
+    lines = speaker_lines(words, labels)
+    order = {}
+    for index, line in enumerate(lines):
+        line["id"] = f"l{index + 1}"
+        line["characterId"] = order.setdefault(line.pop("speaker"), f"c{len(order) + 1}")
+    return lines
+
+
+def assign_characters(wave, lines, num_speakers, options, clean_waves=None):
     """Set characterId on every line. Returns the name of the method used."""
     pipeline = options["pipeline"]
     if pipeline:
@@ -471,7 +796,7 @@ def assign_characters(wave, lines, num_speakers, options):
             raise RuntimeError(f"Ayırma hattı kullanılamıyor ({pipeline}): {error}") from error
         method = pipeline
     else:
-        labels = cluster_lines(wave, lines, num_speakers, options)
+        labels = cluster_lines(wave, lines, num_speakers, options, clean_waves=clean_waves)
         method = "clustering"
 
     # Number characters in the order they first speak.
@@ -543,7 +868,7 @@ def finish_characters(project_dir, lines, method, options):
     return {"method": method, "lines": lines, "characters": characters, "warning": warning}
 
 
-def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo", beamSize=5, vad=True,
+def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo", beamSize=5, vad=False,
                 device="auto", diarize=None):
     project_dir = Path(projectDir)
     options = {**DIARIZE_DEFAULTS, **(diarize or {})}
@@ -556,14 +881,22 @@ def cmd_analyze(projectDir, numSpeakers=0, language="", model="large-v3-turbo", 
     progress("Konuşmalar yazıya dökülüyor", 0.45)
     wave = read_mono(project_dir / "vocals.wav")
     words, detected = transcribe(wave, language, model, beamSize, vad, device=dev)
-    lines = split_lines(words)
-    if not lines:
+    base_lines = split_lines(words)
+    if not base_lines:
         raise RuntimeError("Dosyada konuşma bulunamadı.")
-    for index, line in enumerate(lines):
+    for index, line in enumerate(base_lines):
         line["id"] = f"l{index + 1}"
 
-    progress("Karakterler ayrılıyor", 0.80)
-    method = assign_characters(wave, lines, numSpeakers, options)
+    if options["pipeline"]:
+        # Speakers first, then the words are handed to them: a line never mixes two people.
+        progress("Karakterler ayrılıyor", 0.75)
+        lines = diarized_lines(wave, words, detected, model, beamSize, numSpeakers, options)
+        method = options["pipeline"]
+    else:
+        progress("Aynı anda konuşmalar taranıyor", 0.72)
+        lines, clean_waves = transcribe_overlaps(wave, base_lines, detected, model, beamSize, dev, options)
+        progress("Karakterler ayrılıyor", 0.80)
+        method = assign_characters(wave, lines, numSpeakers, options, clean_waves=clean_waves)
     return {"language": detected, **finish_characters(project_dir, lines, method, options)}
 
 

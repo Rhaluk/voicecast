@@ -779,12 +779,18 @@ func (s *Service) ExportDub(id string, keepOriginal bool) (string, error) {
 	return out, s.exportDub(id, keepOriginal, out)
 }
 
-// ExportAssets asks for a folder and writes the background, the character
-// voices and the transcript there.
-func (s *Service) ExportAssets(id string) (string, error) {
+// ExportAssets asks for a folder and writes the voice of each chosen character
+// there (all when the list is empty), and the background with the whole voice
+// track when background is set.
+func (s *Service) ExportAssets(id string, characterIDs []string, background bool) (string, error) {
 	p, err := s.store.load(id)
 	if err != nil {
 		return "", err
+	}
+	for _, cid := range characterIDs {
+		if p.character(cid) == nil {
+			return "", fmt.Errorf("karakter bulunamadı: %s", cid)
+		}
 	}
 	dir, err := s.store.dir(id)
 	if err != nil {
@@ -801,5 +807,5 @@ func (s *Service) ExportAssets(id string) (string, error) {
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return "", err
 	}
-	return folder, exportAssets(dir, p, folder)
+	return folder, exportAssets(dir, p, folder, characterIDs, background)
 }

@@ -6,7 +6,7 @@ Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails
 
 - Videodan veya ses dosyasından arka plan sesini ayırır.
 - Karakterleri otomatik bulur, her birinin ses örneğini ve transkriptini çıkarır.
-- Her karaktere ayrı bir ses kanalı çıkarır. Aynı anda konuşulan yerleri (iki replik aynı aralıkta, farklı karakterler) MossFormer2 ile bölüp kanallara dağıtır; bir repliği dublajlamak ötekinin sesini silmez. Sesler yanlış karakterlere giderse repliğin altındaki "Sesleri değiştir" ile düzeltilir. Çakışmalar kendiliğinden bulunmaz: ikinci repliği siz eklersiniz. Eski veya gürültülü kayıtlarda ayırma kusurlu olabilir, sesler birbirine sızabilir. Model ilk kullanımda indirilir (670 MB).
+- Her karaktere ayrı bir ses kanalı çıkarır. Aynı anda konuşulan yerleri (iki replik aynı aralıkta, farklı karakterler) MossFormer2 ile bölüp kanallara dağıtır; bir repliği dublajlamak ötekinin sesini silmez. Sesler yanlış karakterlere giderse repliğin altındaki "Sesleri değiştir" ile düzeltilir. Bir ayırma hattı seçiliyse (örn. `pyannote/speaker-diarization-community-1`, Hugging Face'te koşulları kabul edip `.venv/bin/hf download pyannote/speaker-diarization-community-1` ile indirilir) konuşmacılar sesten bulunur, kelimeler konuşmacılara atanır ve çakışmalar kendiliğinden ayrılıp ayrı yazıya dökülür; hat seçili değilse ikinci repliği siz eklersiniz. Eski veya gürültülü kayıtlarda ayırma kusurlu olabilir, sesler birbirine sızabilir. Model ilk kullanımda indirilir (670 MB).
 - Hatalı yerleri elle düzeltmenizi sağlar: replik aralığı, karakteri ve metni değiştirilir, yeni replik eklenir veya silinir. Silinen repliğin kayıtları "Ses testi" bölümünde kalır.
 - Tek bir karakteri videoyla senkron dinletir.
 - Transkript, karakter ayırma ve aynı anda konuşanları ayırma modellerini, parametreleriyle birlikte Ayarlar ekranından değiştirmenizi sağlar.
@@ -14,7 +14,8 @@ Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails
 - Kaydınızı seçtiğiniz karakterin sesine dönüştürür ve repliğin üstüne yerleştirir.
 - Canlı dalga formu ve seviye uyarısıyla kayıt alır ya da dosyadan ses ekler; orijinali, kaydınızı ve sonucu ayrı ayrı dinletir.
 - Kayıtları elle düzenlemenizi sağlar: kırpma, kaydırma, düzey, perde, hız, yankı, gürültü azaltma, kompresör.
-- Dublajlı videoyu, ayrılmış sesleri ve SRT/TXT transkripti dışa aktarır.
+- Dublajlı videoyu dışa aktarır.
+- Üstteki "Metni dışa aktar" ve "Sesleri dışa aktar" düğmeleri karakterleri tek tek ya da hepsini seçtirir. Metin, uygulamadaki son haliyle (elle düzeltilen metinler, aralıklar ve karakterler dahil) zaman damgalı .txt olarak yazılır: seçilenler tek dosyada ya da her karakter ayrı dosyada. Ses, seçilen her karakter için özgün zamanlamayla bir .wav yazar; istenirse fon müziği ve tüm ses de eklenir.
 
 ## Kurulum
 

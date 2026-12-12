@@ -6,6 +6,7 @@
   import Settings from "./lib/Settings.svelte";
   import Setup from "./lib/Setup.svelte";
   import Studio from "./lib/Studio.svelte";
+  import CharacterExport from "./lib/CharacterExport.svelte";
   import { Service, app, asProject, errorText, notify, run } from "./lib/app.svelte";
   import { player, type Monitor } from "./lib/player.svelte";
 
@@ -28,11 +29,6 @@
 
   async function exportDub() {
     const path = await run("Dublaj dışa aktarılıyor", () => Service.ExportDub(app.project!.id, player.keepOriginal));
-    if (path) notify(`Kaydedildi: ${path}`);
-  }
-
-  async function exportAssets() {
-    const path = await run("Sesler dışa aktarılıyor", () => Service.ExportAssets(app.project!.id));
     if (path) notify(`Kaydedildi: ${path}`);
   }
 
@@ -88,7 +84,8 @@
         <input type="checkbox" bind:checked={player.keepOriginal} onchange={() => player.refresh()} />
         Eksikte orijinal
       </label>
-      <button onclick={exportAssets}><Icon name="folder-simple" />Sesleri çıkar</button>
+      <CharacterExport kind="text" />
+      <CharacterExport kind="audio" />
       <button class="primary" onclick={exportDub}><Icon name="export" />Dublajı dışa aktar</button>
     {/if}
     <button class="quiet icon" onclick={() => (app.settingsOpen = true)} title="Ayarlar" aria-label="Ayarlar">

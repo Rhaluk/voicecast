@@ -189,6 +189,7 @@
           </div>
           <p class="dim">Otomatik mod cihazdaki en hızlı birimi seçer (CUDA → MPS → CPU); desteklenmiyorsa CPU kullanılır.</p>
           <label class="row"><input type="checkbox" bind:checked={settings.vad} />Konuşma olmayan yerleri atla</label>
+          <p class="dim">Kapalıyken uzak ve kısık sesler de yazıya dökülür. Sessiz yerlerde uydurma metin çıkarsa açın.</p>
           {#if settings.pipeline}
             <p class="dim">Ayırma hattı seçiliyken karakter ayırma eşiği ve en kısa replik ayarları kullanılmaz.</p>
           {:else}

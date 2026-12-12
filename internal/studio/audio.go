@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -352,16 +353,22 @@ func srtTime(seconds float64) string {
 
 var unsafeName = strings.NewReplacer("/", "-", "\\", "-", ":", "-", "*", "", "?", "", "\"", "", "<", "", ">", "", "|", "")
 
-// exportAssets writes the separated audio and the transcript into folder.
-func exportAssets(dir string, p *Project, folder string) error {
-	for _, name := range []string{"background.wav", "vocals.wav"} {
-		if err := copyFile(filepath.Join(dir, name), filepath.Join(folder, name)); err != nil {
-			return err
+// exportAssets writes one audio file for each chosen character (all when the
+// list is empty) into folder, at the original timing. With background it adds
+// the background and the whole separated voice track.
+func exportAssets(dir string, p *Project, folder string, characterIDs []string, background bool) error {
+	if background {
+		for _, name := range []string{"background.wav", "vocals.wav"} {
+			if err := copyFile(filepath.Join(dir, name), filepath.Join(folder, name)); err != nil {
+				return err
+			}
 		}
 	}
 
-	// One track per character, at the original timing.
 	for _, c := range p.Characters {
+		if len(characterIDs) > 0 && !slices.Contains(characterIDs, c.ID) {
+			continue
+		}
 		name := fmt.Sprintf("%s_%s.wav", c.ID, unsafeName.Replace(c.Name))
 		if c.Track != "" {
 			if err := ffmpeg("-i", filepath.Join(dir, c.Track), filepath.Join(folder, name)); err != nil {
@@ -385,18 +392,5 @@ func exportAssets(dir string, p *Project, folder string) error {
 			return err
 		}
 	}
-
-	var srt, txt strings.Builder
-	for i, l := range p.Lines {
-		name := l.CharacterID
-		if c := p.character(l.CharacterID); c != nil {
-			name = c.Name
-		}
-		fmt.Fprintf(&srt, "%d\n%s --> %s\n%s: %s\n\n", i+1, srtTime(l.Start), srtTime(l.End), name, l.Text)
-		fmt.Fprintf(&txt, "[%s] %s: %s\n", srtTime(l.Start), name, l.Text)
-	}
-	if err := os.WriteFile(filepath.Join(folder, "transcript.srt"), []byte(srt.String()), 0o644); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(folder, "transcript.txt"), []byte(txt.String()), 0o644)
+	return nil
 }

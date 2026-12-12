@@ -28,7 +28,7 @@ func TestSettingsSurviveBadValues(t *testing.T) {
 		t.Fatalf("missing file: %+v", got)
 	}
 	os.WriteFile(path, []byte(`{"transcribeModel":"medium"}`), 0o644)
-	if got := loadSettings(path); got.TranscribeModel != "Systran/faster-whisper-medium" || !got.VAD || got.Threshold != 0.8 || got.Device != "auto" {
+	if got := loadSettings(path); got.TranscribeModel != "Systran/faster-whisper-medium" || got.VAD || got.Threshold != 0.8 || got.Device != "auto" {
 		t.Fatalf("partial file must keep other defaults: %+v", got)
 	}
 	got, err := saveSettings(path, Settings{BeamSize: 99, Threshold: 5, Device: "tpu"})
@@ -322,11 +322,106 @@ func TestPipeline(t *testing.T) {
 	}
 	dir, _ := s.store.dir(p.ID)
 	assets := t.TempDir()
-	if err := exportAssets(dir, p, assets); err != nil {
+	if err := exportAssets(dir, p, assets, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := os.ReadDir(assets)
 	for _, f := range files {
 		t.Log("exported", f.Name())
+	}
+}
+
+func TestTranscriptText(t *testing.T) {
+	p := &Project{
+		Name:       "sahne",
+		Characters: []Character{{ID: "c1", Name: "Ali"}, {ID: "c2", Name: "Ayşe"}},
+		Lines: []Line{
+			{ID: "l2", CharacterID: "c2", Start: 3.5, End: 4.25, Text: "Evet.\n  Tamam."},
+			{ID: "l1", CharacterID: "c1", Start: 0, End: 1.5, Text: "Merhaba"},
+			{ID: "l3", CharacterID: "c1", Start: 3725.5, End: 3727, Text: ""},
+		},
+	}
+	all := "sahne\n\n" +
+		"[00:00.00 - 00:01.50] Ali: Merhaba\n" +
+		"[00:03.50 - 00:04.25] Ayşe: Evet. Tamam.\n" +
+		"[1:02:05.50 - 1:02:07.00] Ali: (metin yok)\n"
+	if got := transcriptText(p, nil); got != all {
+		t.Fatalf("all lines:\n%s\nwant:\n%s", got, all)
+	}
+	one := "sahne\nAyşe\n\n[00:03.50 - 00:04.25] Evet. Tamam.\n"
+	if got := transcriptText(p, []string{"c2"}); got != one {
+		t.Fatalf("one character:\n%s\nwant:\n%s", got, one)
+	}
+	if got := transcriptText(p, []string{"c1", "c2"}); got != all {
+		t.Fatalf("every character picked by hand:\n%s\nwant:\n%s", got, all)
+	}
+	p.Characters = append(p.Characters, Character{ID: "c3", Name: "Can"})
+	p.Lines = append(p.Lines, Line{ID: "l4", CharacterID: "c3", Start: 5, End: 6, Text: "Hey"})
+	two := "sahne\nAli, Ayşe\n\n" +
+		"[00:00.00 - 00:01.50] Ali: Merhaba\n" +
+		"[00:03.50 - 00:04.25] Ayşe: Evet. Tamam.\n" +
+		"[1:02:05.50 - 1:02:07.00] Ali: (metin yok)\n"
+	if got := transcriptText(p, []string{"c1", "c2"}); got != two {
+		t.Fatalf("two characters:\n%s\nwant:\n%s", got, two)
+	}
+	p.Characters = p.Characters[:2]
+	p.Lines = p.Lines[:3]
+	if p.Lines[0].ID != "l2" {
+		t.Fatal("the project's own lines were reordered")
+	}
+
+	folder := filepath.Join(t.TempDir(), "metinler")
+	if err := writeTranscripts(p, []string{"c1", "c2"}, folder); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"c1_Ali.txt", "c2_Ayşe.txt"} {
+		if _, err := os.Stat(filepath.Join(folder, name)); err != nil {
+			t.Fatalf("missing %s: %v", name, err)
+		}
+	}
+}
+
+func TestExportAssetsChosenCharacters(t *testing.T) {
+	if findTool("ffmpeg") == "" {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"vocals.wav", "background.wav"} {
+		if err := ffmpeg("-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "2", filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &Project{
+		Name:       "sahne",
+		Characters: []Character{{ID: "c1", Name: "Ali"}, {ID: "c2", Name: "Ayşe"}, {ID: "c3", Name: "Can"}},
+		Lines: []Line{
+			{ID: "l1", CharacterID: "c1", Start: 0, End: 1},
+			{ID: "l2", CharacterID: "c2", Start: 1, End: 2},
+			{ID: "l3", CharacterID: "c3", Start: 1, End: 2},
+		},
+	}
+	list := func(folder string) []string {
+		var names []string
+		files, _ := os.ReadDir(folder)
+		for _, f := range files {
+			names = append(names, f.Name())
+		}
+		return names
+	}
+
+	picked := t.TempDir()
+	if err := exportAssets(dir, p, picked, []string{"c1", "c3"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(list(picked), ","); got != "c1_Ali.wav,c3_Can.wav" {
+		t.Fatalf("chosen characters only, got %s", got)
+	}
+
+	every := t.TempDir()
+	if err := exportAssets(dir, p, every, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(list(every), ","); got != "background.wav,c1_Ali.wav,c2_Ayşe.wav,c3_Can.wav,vocals.wav" {
+		t.Fatalf("everything, got %s", got)
 	}
 }

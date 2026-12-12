@@ -36,6 +36,8 @@ speaker-high
 gear-six
 plus
 arrows-left-right
+file-text
+caret-down
 "
 
 list=$(printf '%s' "$ICONS" | grep . | paste -sd, -)

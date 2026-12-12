@@ -47,7 +47,7 @@ func defaultSettings() Settings {
 	return Settings{
 		TranscribeModel: whisperNames["large-v3-turbo"],
 		BeamSize:        5,
-		VAD:             true,
+		VAD:             false,
 		EmbeddingModel:  "pyannote/embedding",
 		Threshold:       0.8,
 		MinSeconds:      0.4,
