@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import type { Summary } from "../../bindings/voicecast/internal/studio";
   import Icon from "./Icon.svelte";
-  import { Service, app, asProject, clock, errorText, notify, run } from "./app.svelte";
+  import { Service, app, asProject, clock, errorText, exportProject, notify, run } from "./app.svelte";
 
   let { onimport }: { onimport: (path: string) => void } = $props();
 
@@ -52,8 +52,8 @@
 
     <button class="drop" data-file-drop-target onclick={pick}>
       <Icon name="film-strip" size={40} />
-      <strong>Video veya ses dosyası bırakın</strong>
-      <span class="dim">ya da seçmek için tıklayın: mp4, mov, mkv, wav, mp3</span>
+      <strong>Video, ses dosyası ya da proje zip'i bırakın</strong>
+      <span class="dim">ya da seçmek için tıklayın: mp4, mov, mkv, wav, mp3, zip (dışa aktarılmış proje)</span>
     </button>
 
     {#if projects.length}
@@ -65,6 +65,9 @@
               <Icon name={p.hasVideo ? "file-video" : "file-audio"} size={20} />
               <span class="grow ellipsis name">{p.name}</span>
               <span class="dim num">{p.characters ? `${p.characters} karakter, ` : ""}{clock(p.duration)}</span>
+            </button>
+            <button class="quiet icon" onclick={() => exportProject(p.id)} title="Zip olarak paketle" aria-label="Projeyi zip olarak paketle">
+              <Icon name="file-zip" />
             </button>
             {#if deleting === p.id}
               <button class="danger" onclick={() => remove(p.id)}>Kayıtlarla birlikte sil</button>

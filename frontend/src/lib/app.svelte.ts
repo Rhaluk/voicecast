@@ -78,3 +78,11 @@ export function clock(seconds: number): string {
   const rest = (s % 60).toFixed(1).padStart(4, "0");
   return `${String(minutes).padStart(2, "0")}:${rest}`;
 }
+
+/** Packs a project into one zip: video, sound, recordings and script. */
+export async function exportProject(id: string) {
+  const path = await run("Proje paketleniyor", () => Service.ExportProject(id));
+  if (path) notify(`Kaydedildi: ${path}`);
+}
+
+export const isArchive = (path: string) => path.toLowerCase().endsWith(".zip");

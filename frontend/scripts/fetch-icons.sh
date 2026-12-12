@@ -38,6 +38,7 @@ plus
 arrows-left-right
 file-text
 caret-down
+file-zip
 "
 
 list=$(printf '%s' "$ICONS" | grep . | paste -sd, -)

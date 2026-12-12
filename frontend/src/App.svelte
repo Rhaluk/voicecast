@@ -9,7 +9,7 @@
   import Studio from "./lib/Studio.svelte";
   import CharacterExport from "./lib/CharacterExport.svelte";
   import MoveLines from "./lib/MoveLines.svelte";
-  import { Service, app, asProject, character, clock, errorText, media, notify, run, type Project } from "./lib/app.svelte";
+  import { Service, app, asProject, character, clock, errorText, exportProject, isArchive, media, notify, run, type Project } from "./lib/app.svelte";
   import { player, type Monitor } from "./lib/player.svelte";
 
   let reanalyzing = $state(false);
@@ -53,6 +53,20 @@
     }
   }
 
+  /** A project zip opens straight into the studio; anything else is a new file to analyze. */
+  async function openPath(path: string) {
+    if (!isArchive(path)) return importFile(path);
+    const project = await run("Proje paketi açılıyor", () => Service.ImportProject(path));
+    if (project) {
+      app.moving = "";
+      reanalyzing = false;
+      repicking = false;
+      range = null;
+      app.project = asProject(project);
+      notify("Proje paketi açıldı");
+    }
+  }
+
   async function exportDub() {
     const path = await run("Dublaj dışa aktarılıyor", () => Service.ExportDub(app.project!.id, player.keepOriginal));
     if (path) notify(`Kaydedildi: ${path}`);
@@ -82,7 +96,7 @@
     });
     // Dropped files are only accepted on the start screen.
     const offDrop = Events.On("file-dropped", (event: any) => {
-      if (!app.project) importFile(event.data);
+      if (!app.project) openPath(event.data);
     });
     return () => {
       offProgress();
@@ -118,6 +132,9 @@
       </label>
       <CharacterExport kind="text" />
       <CharacterExport kind="audio" />
+      <button onclick={() => exportProject(app.project!.id)} title="Video, ses, kayıtlar ve metinleri tek zip dosyasına paketler">
+        <Icon name="file-zip" />Paketle
+      </button>
       <button class="primary" onclick={exportDub}><Icon name="export" />Dublajı dışa aktar</button>
     {/if}
     <button class="quiet icon" onclick={() => (app.settingsOpen = true)} title="Ayarlar" aria-label="Ayarlar">
@@ -126,7 +143,7 @@
   </header>
 
   {#if !app.project}
-    <Home onimport={importFile} />
+    <Home onimport={openPath} />
   {:else if picking}
     <RangePick
       src={media(app.project.preview || "source.wav")}

@@ -18,6 +18,7 @@ Dublaj sanatçıları için masaüstü stüdyosu. Go, [Wails 3](https://v3.wails
 - Canlı dalga formu ve seviye uyarısıyla kayıt alır ya da dosyadan ses ekler; orijinali, kaydınızı ve sonucu ayrı ayrı dinletir.
 - Kayıtları elle düzenlemenizi sağlar: kırpma, kaydırma, düzey, perde, hız, yankı, gürültü azaltma, kompresör.
 - Dublajlı videoyu dışa aktarır.
+- Tüm sahneyi tek zip'e paketler: başlıktaki "Paketle" ya da proje listesindeki zip simgesi, kesilen videoyu, sesleri, karakter kanallarını, kayıtları ve metinleri (replik, karakter, kelime ve harf sayıları dahil) `voicecast.json` ile `project.json` olarak gömer. Zip'i başlangıç ekranına bırakmak ya da seçmek sahneyi doğrudan stüdyoda açar. Her dosyanın sağlama toplamı doğrulanır; zip değilse, bozuksa, değiştirilmişse, eksik dosya ya da tutarsız metin varsa hangi nedenle açılamadığı söylenir ve hiçbir şey eklenmez.
 - Üstteki "Metni dışa aktar" ve "Sesleri dışa aktar" düğmeleri karakterleri tek tek ya da hepsini seçtirir. Metin, uygulamadaki son haliyle (elle düzeltilen metinler, aralıklar ve karakterler dahil) zaman damgalı .txt olarak yazılır: seçilenler tek dosyada ya da her karakter ayrı dosyada. Ses, seçilen her karakter için özgün zamanlamayla bir .wav yazar; istenirse fon müziği ve tüm ses de eklenir.
 
 ## Kurulum

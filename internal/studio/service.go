@@ -197,8 +197,50 @@ func (s *Service) DeleteProject(id string) error {
 func (s *Service) PickMedia() (string, error) {
 	return application.Get().Dialog.OpenFile().
 		SetTitle("Video veya ses dosyası seçin").
-		AddFilter("Video ve ses", "*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.webm;*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg").
+		AddFilter("Video, ses ve proje paketi", "*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.webm;*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.zip").
 		PromptForSingleSelection()
+}
+
+// ImportProject opens a project zip made by ExportProject as a new project.
+// The whole archive is checked first; a damaged or foreign zip is refused with
+// the reason and leaves nothing behind.
+func (s *Service) ImportProject(path string) (*Project, error) {
+	s.report("Proje paketi açılıyor", 0.1)
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	return s.store.importArchive(path)
+}
+
+// ExportProject asks where to save and packs the project, with its video,
+// sound, recordings and script, into one zip. It returns an empty string when
+// the dialog is cancelled.
+func (s *Service) ExportProject(id string) (string, error) {
+	s.store.mu.Lock()
+	p, err := s.store.load(id)
+	s.store.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return "", err
+	}
+	out, err := application.Get().Dialog.SaveFile().
+		SetFilename(unsafeName.Replace(p.Name + ".zip")).PromptForSingleSelection()
+	if err != nil || out == "" {
+		return "", err
+	}
+	if !strings.EqualFold(filepath.Ext(out), ".zip") {
+		out += ".zip"
+	}
+	s.report("Proje paketleniyor", 0.1)
+	// Held so a recording cannot land halfway through the copy.
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	if p, err = s.store.load(id); err != nil {
+		return "", err
+	}
+	return out, writeArchive(dir, p, out)
 }
 
 // The whole soundtrack is kept under its own name, so any part of the file can
