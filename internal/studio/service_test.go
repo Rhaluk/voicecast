@@ -661,3 +661,41 @@ func TestRemoveCharacter(t *testing.T) {
 		t.Fatalf("a recording still points at it: %+v", p.Takes[0])
 	}
 }
+
+func TestMoveSelectedLines(t *testing.T) {
+	p := &Project{
+		Characters: []Character{{ID: "c1", Name: "Karakter 1"}, {ID: "c2", Name: "Karakter 2"}},
+		Lines: []Line{
+			{ID: "l1", CharacterID: "c1", Swapped: true},
+			{ID: "l2", CharacterID: "c1"},
+			{ID: "l3", CharacterID: "c1"},
+			{ID: "l4", CharacterID: "c2"},
+		},
+		Takes: []Take{
+			{ID: "t1", LineID: "l1", TargetID: "c1"},
+			{ID: "t2", LineID: "l2", TargetID: "c2"},
+		},
+	}
+	if err := p.moveSelectedLines([]string{"l1", "l2"}, "c2"); err != nil {
+		t.Fatal(err)
+	}
+	if p.line("l1").CharacterID != "c2" || p.line("l2").CharacterID != "c2" || p.line("l3").CharacterID != "c1" {
+		t.Fatalf("lines: %+v", p.Lines)
+	}
+	if p.line("l1").Swapped {
+		t.Fatal("a moved line must lose the voice exchange of the old pairing")
+	}
+	// The recording of a moved line follows it, one that pointed elsewhere stays.
+	if p.Takes[0].TargetID != "c2" || p.Takes[1].TargetID != "c2" {
+		t.Fatalf("recordings: %+v", p.Takes)
+	}
+	if err := p.moveSelectedLines(nil, "c2"); err == nil {
+		t.Fatal("an empty choice must be refused")
+	}
+	if err := p.moveSelectedLines([]string{"l3"}, "c9"); err == nil {
+		t.Fatal("an unknown character must be refused")
+	}
+	if err := p.moveSelectedLines([]string{"l9"}, "c2"); err == nil {
+		t.Fatal("an unknown line must be refused")
+	}
+}

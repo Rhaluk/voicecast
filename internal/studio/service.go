@@ -572,6 +572,50 @@ func (s *Service) MoveLines(id, fromID, intoID string) (*Project, error) {
 	return s.rebuildCharacters(id)
 }
 
+// MoveSelectedLines gives the chosen lines to another character, for a
+// character that holds two voices and must be split by hand.
+func (s *Service) MoveSelectedLines(id, intoID string, lineIDs []string) (*Project, error) {
+	_, err := s.store.update(id, func(p *Project) error {
+		return p.moveSelectedLines(lineIDs, intoID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.rebuildCharacters(id)
+}
+
+// moveSelectedLines moves the given lines inside a project. Recordings that were
+// changed for the old character follow their line.
+func (p *Project) moveSelectedLines(lineIDs []string, intoID string) error {
+	if p.character(intoID) == nil {
+		return errors.New("karakter bulunamadı")
+	}
+	moved := map[string]string{} // line id → the character it came from
+	for _, id := range lineIDs {
+		l := p.line(id)
+		if l == nil {
+			return errors.New("satır bulunamadı")
+		}
+		if l.CharacterID == intoID {
+			continue
+		}
+		moved[id] = l.CharacterID
+		l.CharacterID = intoID
+		// The voices were separated for the old pairing, so the swap goes.
+		l.Swapped = false
+	}
+	if len(moved) == 0 {
+		return errors.New("taşınacak replik seçilmedi")
+	}
+	for i := range p.Takes {
+		t := &p.Takes[i]
+		if from, ok := moved[t.LineID]; ok && t.TargetID == from {
+			t.TargetID = intoID
+		}
+	}
+	return nil
+}
+
 // moveLines moves the lines of one character to another inside a project.
 func (p *Project) moveLines(fromID, intoID string) error {
 	if fromID == intoID || p.character(fromID) == nil || p.character(intoID) == nil {
