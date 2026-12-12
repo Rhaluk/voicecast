@@ -539,6 +539,26 @@ func (s *Service) SetLineCharacter(id, lineID, characterID string) (*Project, er
 	return s.rebuildCharacters(id)
 }
 
+// AddCharacter adds an empty character for a voice the analysis missed or put
+// together with another one. Lines are given to it by hand.
+func (s *Service) AddCharacter(id string) (*Project, error) {
+	return s.store.update(id, func(p *Project) error {
+		if !p.Analyzed {
+			return errors.New("önce dosyayı analiz edin")
+		}
+		p.addedCharacter()
+		return nil
+	})
+}
+
+// DeleteCharacter removes a character that has no line left, for one added by
+// hand that turned out to be unnecessary.
+func (s *Service) DeleteCharacter(id, characterID string) (*Project, error) {
+	return s.store.update(id, func(p *Project) error {
+		return p.removeCharacter(characterID)
+	})
+}
+
 // MoveLines gives every line of one character to another, so a voice that was
 // found as two characters, or went to the wrong one, can be put right at once.
 // Recordings follow their lines and the character left without lines is dropped.
@@ -570,6 +590,10 @@ func (p *Project) moveLines(fromID, intoID string) error {
 			p.Takes[i].TargetID = intoID
 		}
 	}
+	// A character that has no line left has nothing to say.
+	if p.lineCount(fromID) == 0 {
+		p.Characters = slices.DeleteFunc(p.Characters, func(c Character) bool { return c.ID == fromID })
+	}
 	return nil
 }
 
@@ -596,16 +620,7 @@ func (s *Service) rebuildCharacters(id string) (*Project, error) {
 	}
 	return withNotice(result.Warning)(s.store.update(id, func(p *Project) error {
 		p.Channels = result.Warning == ""
-		var kept []Character
-		for _, c := range p.Characters {
-			i := slices.IndexFunc(result.Characters, func(r Character) bool { return r.ID == c.ID })
-			if i >= 0 {
-				found := result.Characters[i]
-				c.Seconds, c.Reference, c.Track = found.Seconds, found.Reference, found.Track
-				kept = append(kept, c)
-			}
-		}
-		p.Characters = kept
+		p.applyReferences(result.Characters)
 		// Takes must not point at a character that is gone.
 		for i := range p.Takes {
 			t := &p.Takes[i]
@@ -619,6 +634,27 @@ func (s *Service) rebuildCharacters(id string) (*Project, error) {
 		}
 		return nil
 	}))
+}
+
+// applyReferences writes the voice samples the engine made back into the
+// project. A character added by hand has no lines yet, so it keeps its place
+// with empty samples; one whose lines are gone leaves the list.
+func (p *Project) applyReferences(found []Character) {
+	kept := make([]Character, 0, len(p.Characters))
+	for _, c := range p.Characters {
+		i := slices.IndexFunc(found, func(f Character) bool { return f.ID == c.ID })
+		switch {
+		case i >= 0:
+			c.Seconds, c.Reference, c.Track = found[i].Seconds, found[i].Reference, found[i].Track
+			c.Added = false
+		case c.Added:
+			c.Seconds, c.Reference, c.Track = 0, "", ""
+		default:
+			continue
+		}
+		kept = append(kept, c)
+	}
+	p.Characters = kept
 }
 
 func (s *Service) convert(dir string, p *Project, t *Take, targetID, vcEngine string) error {

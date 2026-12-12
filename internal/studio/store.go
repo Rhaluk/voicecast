@@ -26,6 +26,7 @@ type Character struct {
 	Seconds   float64 `json:"seconds"`
 	Reference string  `json:"reference"`
 	Track     string  `json:"track"` // its own audio channel, timed like the source
+	Added     bool    `json:"added"` // added by hand, still waiting for lines
 }
 
 // Line is one spoken sentence of the script.
@@ -129,6 +130,46 @@ func (p *Project) character(id string) *Character {
 		return nil
 	}
 	return &p.Characters[i]
+}
+
+// lineCount is how many lines a character speaks.
+func (p *Project) lineCount(id string) int {
+	n := 0
+	for _, l := range p.Lines {
+		if l.CharacterID == id {
+			n++
+		}
+	}
+	return n
+}
+
+// addedCharacter creates a character by hand: it has no voice yet, so it is
+// kept with empty samples until lines are given to it.
+func (p *Project) addedCharacter() string {
+	id := p.addCharacter()
+	if c := p.character(id); c != nil {
+		c.Added = true
+	}
+	return id
+}
+
+// removeCharacter drops a character that has no line left. One that still
+// speaks must be emptied first, by moving its lines to another character.
+func (p *Project) removeCharacter(id string) error {
+	if p.character(id) == nil {
+		return errors.New("karakter bulunamadı")
+	}
+	if p.lineCount(id) > 0 {
+		return errors.New("bu karakterin replikleri var; önce hepsini başka bir karaktere taşıyın")
+	}
+	p.Characters = slices.DeleteFunc(p.Characters, func(c Character) bool { return c.ID == id })
+	// A recording must not point at a character that is gone.
+	for i := range p.Takes {
+		if p.Takes[i].TargetID == id {
+			p.Takes[i].TargetID = ""
+		}
+	}
+	return nil
 }
 
 func (p *Project) line(id string) *Line {

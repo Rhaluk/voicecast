@@ -5,11 +5,34 @@
 
   let { onreanalyze }: { onreanalyze: () => void } = $props();
 
+  let list: HTMLUListElement;
+
+  const count = (id: string) => app.project!.lines.filter((l) => l.characterId === id).length;
+
   /** Asks which character the lines of this one should go to. */
   function offerMove(id: string) {
     player.pause();
     player.endSolo();
     app.moving = id;
+  }
+
+  /** For a voice the analysis missed or put together with another one. */
+  async function add() {
+    player.pause();
+    player.endSolo();
+    const before = app.project!.characters.length;
+    const project = await apply("Karakter ekleniyor", () => Service.AddCharacter(app.project!.id));
+    const id = project && project.characters.length > before ? project.characters.at(-1)!.id : "";
+    // Scroll the new row into view and select its name, so it can be typed over.
+    requestAnimationFrame(() => {
+      const row = id ? list?.querySelector<HTMLElement>(`[data-who="${id}"]`) : null;
+      row?.scrollIntoView({ block: "nearest" });
+      row?.querySelector<HTMLInputElement>("input")?.select();
+    });
+  }
+
+  async function remove(id: string) {
+    await apply("Karakter siliniyor", () => Service.DeleteCharacter(app.project!.id, id));
   }
 </script>
 
@@ -17,16 +40,20 @@
   <div class="row head">
     <Icon name="users-three" size={18} />
     <h2 class="grow">{app.project!.characters.length} karakter</h2>
+    <button class="quiet icon" onclick={add} title="Yeni karakter ekle" aria-label="Yeni karakter ekle">
+      <Icon name="plus" />
+    </button>
     <button class="quiet icon" onclick={onreanalyze} title="Yeniden analiz et" aria-label="Yeniden analiz et">
       <Icon name="arrow-counter-clockwise" />
     </button>
   </div>
 
-  <ul>
+  <ul bind:this={list}>
     {#each app.project!.characters as c (c.id)}
-      <li style:--who={c.color}>
+      <li style:--who={c.color} data-who={c.id}>
         <button
           class="quiet icon sample"
+          disabled={count(c.id) === 0}
           onclick={() => (player.solo === c.id ? player.toggle() : player.playSolo(c.id))}
           title="Videoyla birlikte yalnız bu karakteri dinle"
           aria-label="{c.name} repliklerini videoyla dinle"
@@ -41,16 +68,29 @@
             onchange={(e) => apply("Ad kaydediliyor", () => Service.RenameCharacter(app.project!.id, c.id, e.currentTarget.value))}
             onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
           />
-          <span class="dim num">{app.project!.lines.filter((l) => l.characterId === c.id).length} replik, {clock(c.seconds)}</span>
+          <span class="dim num">
+            {count(c.id) ? `${count(c.id)} replik, ${clock(c.seconds)}` : "henüz replik yok"}
+          </span>
         </div>
-        <button
-          class="quiet icon"
-          onclick={() => offerMove(c.id)}
-          title="Bütün repliklerini başka bir karaktere taşı"
-          aria-label="{c.name} karakterinin bütün repliklerini başka karaktere taşı"
-        >
-          <Icon name="git-merge" />
-        </button>
+        {#if count(c.id) === 0}
+          <button
+            class="quiet icon"
+            onclick={() => remove(c.id)}
+            title="Boş karakteri sil"
+            aria-label="{c.name} karakterini sil"
+          >
+            <Icon name="trash" />
+          </button>
+        {:else}
+          <button
+            class="quiet icon"
+            onclick={() => offerMove(c.id)}
+            title="Bütün repliklerini başka bir karaktere taşı"
+            aria-label="{c.name} karakterinin bütün repliklerini başka karaktere taşı"
+          >
+            <Icon name="git-merge" />
+          </button>
+        {/if}
       </li>
     {/each}
   </ul>

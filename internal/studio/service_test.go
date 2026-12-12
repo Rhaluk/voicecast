@@ -610,3 +610,54 @@ func TestMoveLinesTakesRecordingsAlong(t *testing.T) {
 		}
 	}
 }
+
+func TestAddedCharacterWaitsForLines(t *testing.T) {
+	p := &Project{
+		Characters: []Character{{ID: "c1", Name: "Karakter 1", Reference: "characters/c1.wav", Track: "tracks/c1.flac"}},
+		Lines:      []Line{{ID: "l1", CharacterID: "c1"}},
+	}
+	if id := p.addedCharacter(); id != "c2" {
+		t.Fatalf("added %q", id)
+	}
+	added := p.character("c2")
+	if added == nil || !added.Added || added.Name != "Karakter 2" || added.Color == "" {
+		t.Fatalf("added character: %+v", added)
+	}
+
+	// The engine only knows characters that speak, so the new one must survive
+	// on its own; a character that lost its lines must not.
+	p.Characters = append(p.Characters, Character{ID: "c3", Name: "Karakter 3"})
+	p.applyReferences([]Character{{ID: "c1", Seconds: 4.2, Reference: "characters/c1.wav", Track: "tracks/c1.flac"}})
+	if c := p.character("c1"); c == nil || c.Seconds != 4.2 || c.Track == "" {
+		t.Fatalf("samples not written: %+v", c)
+	}
+	if c := p.character("c2"); c == nil || !c.Added || c.Reference != "" || c.Track != "" {
+		t.Fatalf("the new character must wait with empty samples: %+v", c)
+	}
+	if p.character("c3") != nil {
+		t.Fatal("a character left without lines must leave the list")
+	}
+}
+
+func TestRemoveCharacter(t *testing.T) {
+	p := &Project{
+		Characters: []Character{{ID: "c1"}, {ID: "c2", Added: true}},
+		Lines:      []Line{{ID: "l1", CharacterID: "c1"}},
+		Takes:      []Take{{ID: "t1", TargetID: "c2"}},
+	}
+	if err := p.removeCharacter("c1"); err == nil {
+		t.Fatal("a character with lines must not be removed")
+	}
+	if err := p.removeCharacter("c9"); err == nil {
+		t.Fatal("an unknown character must be refused")
+	}
+	if err := p.removeCharacter("c2"); err != nil {
+		t.Fatal(err)
+	}
+	if p.character("c2") != nil || len(p.Characters) != 1 {
+		t.Fatalf("not removed: %+v", p.Characters)
+	}
+	if p.Takes[0].TargetID != "" {
+		t.Fatalf("a recording still points at it: %+v", p.Takes[0])
+	}
+}

@@ -102,6 +102,9 @@
     if (target && !character(target)) target = "";
   });
 
+  // A character added by hand has no voice to convert to yet.
+  const voices = $derived(app.project!.characters.filter((c) => c.reference));
+
   async function listDevices() {
     devices = await Recorder.devices().catch(() => []);
   }
@@ -359,7 +362,7 @@
       <label for="target">Hedef ses</label>
       <select id="target" bind:value={target}>
         <option value="">{free ? "En benzer karakter" : "Repliğin karakteri"}</option>
-        {#each app.project!.characters as c (c.id)}
+        {#each voices as c (c.id)}
           <option value={c.id}>{c.name}</option>
         {/each}
       </select>
