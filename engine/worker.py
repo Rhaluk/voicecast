@@ -42,14 +42,14 @@ EMBEDDING_CHECKPOINT = ROOT / "models" / "pyannote-embedding" / "pytorch_model.b
 SR = 16000
 
 MAX_REFERENCE_SECONDS = 60.0
-DEFAULT_EMBEDDING = "pyannote/embedding"
+DEFAULT_EMBEDDING = "pyannote/wespeaker-voxceleb-resnet34-LM"
 
 # What the app's settings screen can change.
 DIARIZE_DEFAULTS = {
     "pipeline": "",  # a diarization pipeline; empty means compare voice prints
     "embeddingModel": DEFAULT_EMBEDDING,
     # Cosine distance above which two groups of lines are different speakers.
-    "threshold": 0.8,
+    "threshold": 0.70,
     # Shorter lines cannot found a character; they join the closest one. Keep it
     # low: in an argument most lines are short.
     "minSeconds": 0.4,
@@ -135,6 +135,35 @@ def speech_regions(wave):
     return [(s["start"] / SR, s["end"] / SR) for s in spans]
 
 
+def _speech_only(wave):
+    """Strip non-speech pauses symmetrically for reference and query clips.
+
+    Falls back to the raw clip when VAD over-trims a short valid utterance.
+    """
+    spans = speech_regions(wave)
+    if spans:
+        speech = torch.cat([clip(wave, s, e) for s, e in spans])
+        if len(speech) >= SR // 2:
+            return speech
+    return wave
+
+
+def _loop_crossfade(wave, min_len):
+    """Extend a short (<1 s) clip to min_len with short crossfades instead of hard clicks."""
+    n = len(wave)
+    if n >= min_len or n == 0:
+        return wave
+    fade = min(int(0.02 * SR), n // 4)
+    if fade < 2:
+        return wave.repeat(int(np.ceil(min_len / n)))
+    out = wave.clone()
+    ramp = torch.linspace(0.0, 1.0, fade, dtype=wave.dtype)
+    while len(out) < min_len:
+        tail = out[-fade:] * (1.0 - ramp) + wave[:fade] * ramp
+        out = torch.cat([out[:-fade], tail, wave[fade:]])
+    return out
+
+
 # --- speaker embeddings ----------------------------------------------------
 
 
@@ -183,9 +212,9 @@ def embedder(name=DEFAULT_EMBEDDING):
 
         from pyannote.audio import Model
 
-        # The copy downloaded into models/ wins over the Hub for the default.
+        # The copy downloaded into models/ wins over the Hub for pyannote/embedding.
         source = name
-        if name == DEFAULT_EMBEDDING and EMBEDDING_CHECKPOINT.exists():
+        if name == "pyannote/embedding" and EMBEDDING_CHECKPOINT.exists():
             source = str(EMBEDDING_CHECKPOINT)
         elif os.path.isdir(name):
             source = os.path.join(name, "pytorch_model.bin")
@@ -204,9 +233,11 @@ def embedder(name=DEFAULT_EMBEDDING):
 def embed(wave, model=DEFAULT_EMBEDDING, window=3.0, hop=1.5):
     """Unit length speaker embedding of a 16 kHz mono clip, averaged over windows."""
     size, step = int(window * SR), int(hop * SR)
-    if len(wave) < SR:  # the model needs some context: loop very short clips
-        wave = wave.repeat(int(np.ceil(SR / max(len(wave), 1))))
-    starts = range(0, max(len(wave) - size, 0) + 1, step)
+    if len(wave) < SR:  # the model needs some context: extend smoothly
+        wave = _loop_crossfade(wave, SR)
+    starts = list(range(0, max(len(wave) - size, 0) + 1, step))
+    if len(wave) > size and starts[-1] + size < len(wave):
+        starts.append(len(wave) - size)
     chunks = [wave[s : s + size] for s in starts]
     network = embedder(model)
     with torch.inference_mode():
@@ -948,7 +979,7 @@ def build_references(project_dir, lines, model, separator):
             collected += end - start
         path = ref_dir / f"{character_id}.wav"
         sf.write(str(path), np.concatenate(pieces), rate)
-        prints[character_id] = embed(read_mono(path), model).tolist()
+        prints[character_id] = embed(_speech_only(read_mono(path)), model).tolist()
         characters.append(
             {
                 "id": character_id,
@@ -1021,7 +1052,25 @@ def voiceprints(project_dir):
     stored = json.loads((project_dir / "voiceprints.json").read_text())
     if "prints" in stored:
         return stored["model"], stored["prints"]
-    return DEFAULT_EMBEDDING, stored  # written by an earlier version
+    return "pyannote/embedding", stored  # written by an earlier version
+
+
+def calibrate_match(raw, model):
+    """Map raw cosine similarity onto a model-calibrated [0, 1] scale.
+
+    Values below the model's typical impostor p95 (`floor`) stay <= 0.20;
+    values above `floor` stretch smoothly to 1.0 at `ceil`.
+    """
+    if raw <= 0.0:
+        return 0.0
+    lower = (model or "").lower()
+    if any(m in lower for m in ("wespeaker", "ecapa", "eres2net", "campplus", "speechbrain")):
+        floor, ceil = 0.25, 0.78
+    else:
+        floor, ceil = 0.22, 0.65
+    if raw <= floor:
+        return 0.20 * (raw / floor)
+    return 0.20 + 0.80 * min(1.0, (raw - floor) / (ceil - floor))
 
 
 def cmd_references(projectDir, lines, separator=channels.SEPARATOR):
@@ -1034,16 +1083,13 @@ def cmd_references(projectDir, lines, separator=channels.SEPARATOR):
 def cmd_match(projectDir, audio):
     """Compare a recording with every character. Returns the most similar first."""
     model, prints = voiceprints(Path(projectDir))
-    wave = read_mono(audio)
-    spans = speech_regions(wave)
-    if spans:
-        wave = torch.cat([clip(wave, s, e) for s, e in spans])
+    wave = _speech_only(read_mono(audio))
     if len(wave) < SR // 2:
         raise RuntimeError("Kayıtta yeterli konuşma yok.")
     voice = embed(wave, model)
-    # Rank before clipping, so the order stays right when scores are near zero.
+    # Rank by raw cosine before calibration, so the order stays exact.
     ranked = sorted(((float(np.dot(voice, np.array(p))), cid) for cid, p in prints.items()), reverse=True)
-    return {"matches": [{"characterId": cid, "score": round(min(max(s, 0.0), 1.0), 4)} for s, cid in ranked]}
+    return {"matches": [{"characterId": cid, "score": round(calibrate_match(s, model), 4)} for s, cid in ranked]}
 
 
 def cmd_bounds(audio):

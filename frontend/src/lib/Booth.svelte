@@ -339,13 +339,13 @@
   {#if take?.matches.length}
     <section>
       <h2>Sesiniz kime benziyor</h2>
-      {#if take.matches[0].score < 0.15}
+      {#if take.matches[0].score < 0.3}
         <p class="dim">Hiçbir karaktere belirgin bir benzerlik yok.</p>
       {/if}
       {#each take.matches as m, i (m.characterId)}
         {@const c = character(m.characterId)}
         {#if c}
-          {@const best = i === 0 && m.score >= 0.15}
+          {@const best = i === 0 && m.score >= 0.3}
           <div class="match" style:--who={c.color}>
             <span class="ellipsis" class:best>{c.name}{best ? " (en benzer)" : ""}</span>
             <span class="num">%{Math.round(m.score * 100)}</span>

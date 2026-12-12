@@ -30,7 +30,7 @@ func TestSettingsSurviveBadValues(t *testing.T) {
 		t.Fatalf("missing file: %+v", got)
 	}
 	os.WriteFile(path, []byte(`{"transcribeModel":"medium"}`), 0o644)
-	if got := loadSettings(path); got.TranscribeModel != "Systran/faster-whisper-medium" || got.VAD || got.Threshold != 0.8 || got.Device != "auto" {
+	if got := loadSettings(path); got.TranscribeModel != "Systran/faster-whisper-medium" || got.VAD || got.Threshold != 0.7 || got.Device != "auto" {
 		t.Fatalf("partial file must keep other defaults: %+v", got)
 	}
 	got, err := saveSettings(path, Settings{BeamSize: 99, Threshold: 5, Device: "tpu"})
