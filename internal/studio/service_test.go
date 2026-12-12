@@ -225,7 +225,7 @@ func TestPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	added := p.Lines[1].CharacterID
-	if p, err = s.MergeCharacters(p.ID, added, p.Lines[0].CharacterID); err != nil {
+	if p, err = s.MoveLines(p.ID, added, p.Lines[0].CharacterID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -579,5 +579,34 @@ func TestProjectWholeFile(t *testing.T) {
 	}
 	if got := (&Project{Duration: 5, SourceDuration: 12, RangeStart: 3, RangeEnd: 8}).wholeFile(); got != 12 {
 		t.Fatalf("part of a file: %v", got)
+	}
+}
+
+func TestMoveLinesTakesRecordingsAlong(t *testing.T) {
+	p := &Project{
+		Characters: []Character{{ID: "c1"}, {ID: "c2"}, {ID: "c3"}},
+		Lines: []Line{
+			{ID: "l1", CharacterID: "c2", Swapped: true},
+			{ID: "l2", CharacterID: "c1"},
+			{ID: "l3", CharacterID: "c2", Swapped: true},
+		},
+		Takes: []Take{{ID: "t1", TargetID: "c2"}, {ID: "t2", TargetID: "c1"}},
+	}
+	if err := p.moveLines("c2", "c1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range p.Lines {
+		// The voices were separated for the old pairing, so the swap goes.
+		if l.CharacterID != "c1" || l.Swapped {
+			t.Fatalf("line %+v", l)
+		}
+	}
+	if p.Takes[0].TargetID != "c1" || p.Takes[1].TargetID != "c1" {
+		t.Fatalf("recordings must follow: %+v", p.Takes)
+	}
+	for _, bad := range [][2]string{{"c1", "c1"}, {"c1", "c9"}, {"c9", "c1"}} {
+		if err := p.moveLines(bad[0], bad[1]); err == nil {
+			t.Fatalf("%v must be refused", bad)
+		}
 	}
 }

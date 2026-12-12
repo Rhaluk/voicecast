@@ -8,7 +8,8 @@
   import Setup from "./lib/Setup.svelte";
   import Studio from "./lib/Studio.svelte";
   import CharacterExport from "./lib/CharacterExport.svelte";
-  import { Service, app, asProject, clock, errorText, media, notify, run, type Project } from "./lib/app.svelte";
+  import MoveLines from "./lib/MoveLines.svelte";
+  import { Service, app, asProject, character, clock, errorText, media, notify, run, type Project } from "./lib/app.svelte";
   import { player, type Monitor } from "./lib/player.svelte";
 
   let reanalyzing = $state(false);
@@ -44,6 +45,7 @@
   async function importFile(path: string) {
     const project = await run("Dosya hazırlanıyor", () => Service.ImportMedia(path));
     if (project) {
+      app.moving = "";
       reanalyzing = false;
       repicking = false;
       range = null;
@@ -58,6 +60,7 @@
 
   function close() {
     app.project = null;
+    app.moving = "";
     reanalyzing = false;
     repicking = false;
     range = null;
@@ -151,6 +154,10 @@
 
 {#if app.settingsOpen}
   <Settings project={inStudio} onreanalyze={() => (reanalyzing = true)} />
+{/if}
+
+{#if app.moving && character(app.moving)}
+  <MoveLines from={character(app.moving)!} onclose={() => (app.moving = "")} />
 {/if}
 
 {#if app.busy}

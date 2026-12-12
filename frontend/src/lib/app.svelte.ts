@@ -16,6 +16,7 @@ export const app = $state({
   project: null as Project | null,
   mediaBase: "",
   settingsOpen: false,
+  moving: "", // id of the character whose lines are being moved
   problems: [] as string[],
   busy: null as { label: string; pct: number; cancellable: boolean } | null,
   toast: null as { text: string; error: boolean } | null,

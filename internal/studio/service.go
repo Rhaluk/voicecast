@@ -529,6 +529,8 @@ func (s *Service) SetLineCharacter(id, lineID, characterID string) (*Project, er
 			return errors.New("karakter bulunamadı")
 		}
 		l.CharacterID = characterID
+		// A voice exchange made for the old pairing no longer applies.
+		l.Swapped = false
 		return nil
 	})
 	if err != nil {
@@ -537,28 +539,38 @@ func (s *Service) SetLineCharacter(id, lineID, characterID string) (*Project, er
 	return s.rebuildCharacters(id)
 }
 
-// MergeCharacters gives every line of one character to another.
-func (s *Service) MergeCharacters(id, fromID, intoID string) (*Project, error) {
+// MoveLines gives every line of one character to another, so a voice that was
+// found as two characters, or went to the wrong one, can be put right at once.
+// Recordings follow their lines and the character left without lines is dropped.
+func (s *Service) MoveLines(id, fromID, intoID string) (*Project, error) {
 	_, err := s.store.update(id, func(p *Project) error {
-		if fromID == intoID || p.character(fromID) == nil || p.character(intoID) == nil {
-			return errors.New("birleştirmek için iki farklı karakter seçin")
-		}
-		for i := range p.Lines {
-			if p.Lines[i].CharacterID == fromID {
-				p.Lines[i].CharacterID = intoID
-			}
-		}
-		for i := range p.Takes {
-			if p.Takes[i].TargetID == fromID {
-				p.Takes[i].TargetID = intoID
-			}
-		}
-		return nil
+		return p.moveLines(fromID, intoID)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return s.rebuildCharacters(id)
+}
+
+// moveLines moves the lines of one character to another inside a project.
+func (p *Project) moveLines(fromID, intoID string) error {
+	if fromID == intoID || p.character(fromID) == nil || p.character(intoID) == nil {
+		return errors.New("taşımak için iki farklı karakter seçin")
+	}
+	for i := range p.Lines {
+		if p.Lines[i].CharacterID == fromID {
+			p.Lines[i].CharacterID = intoID
+			// The voices separated for the old pairing no longer describe these
+			// lines, so a swap kept from then must not be applied.
+			p.Lines[i].Swapped = false
+		}
+	}
+	for i := range p.Takes {
+		if p.Takes[i].TargetID == fromID {
+			p.Takes[i].TargetID = intoID
+		}
+	}
+	return nil
 }
 
 // rebuildCharacters makes new reference clips and voice prints after lines

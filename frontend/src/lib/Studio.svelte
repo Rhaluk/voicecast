@@ -71,7 +71,15 @@
 
   function keys(event: KeyboardEvent) {
     const tag = (event.target as HTMLElement).tagName;
-    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || event.metaKey || event.ctrlKey || app.busy || app.settingsOpen) return;
+    if (
+      ["INPUT", "TEXTAREA", "SELECT"].includes(tag) ||
+      event.metaKey ||
+      event.ctrlKey ||
+      app.busy ||
+      app.settingsOpen ||
+      app.moving
+    )
+      return;
     if (event.code === "Space") player.toggle();
     else if (event.code === "KeyR" && !event.repeat) booth.toggleRecord();
     else if (event.code === "Escape") booth.discard();
