@@ -1,21 +1,32 @@
 <script lang="ts">
-  // Keyless YouTube preview player built on the official IFrame Player API
-  // (www-widgetapi.js). No YouTube Data API key is stored or requested.
+  // Keyless YouTube preview & range downloader built on the official IFrame
+  // Player API (www-widgetapi.js). No YouTube Data API key is stored or requested.
   import { onMount, untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import PlaybackSpeed from "./PlaybackSpeed.svelte";
-  import { clock } from "./app.svelte";
+  import { Service, asProject, clock, notify, run, type Project } from "./app.svelte";
   import { t } from "./i18n.svelte";
   import { PLAYBACK_RATES } from "./player.svelte";
   import { extractYouTubeId, fetchYouTubeMeta, loadYouTubeAPI, type YTPlayer } from "./youtube";
 
-  let { initialId, onclose }: { initialId: string; onclose: () => void } = $props();
+  let {
+    initialId,
+    onclose,
+    onopenproject,
+  }: {
+    initialId: string;
+    onclose: () => void;
+    onopenproject: (project: Project) => void;
+  } = $props();
+
+  const MIN_RANGE = 0.5;
 
   let videoId = $state(untrack(() => initialId));
   let urlInput = $state(untrack(() => `https://www.youtube.com/watch?v=${initialId}`));
   let inputError = $state("");
 
   let hostEl: HTMLDivElement;
+  let bar = $state<HTMLDivElement | null>(null);
   let yt: YTPlayer | null = null;
   let ready = $state(false);
   let loading = $state(true);
@@ -28,8 +39,87 @@
   let rateNotice = $state("");
   let meta = $state<{ title: string; author: string } | null>(null);
 
+  // Range selection for downloading only a specific clip.
+  let rangeStart = $state(0);
+  let rangeEnd = $state(0);
+  let rangeListening = $state(false);
+  let audioOnly = $state(false);
+  let drag = $state<"" | "start" | "end">("");
+  let editing = $state<"" | "start" | "end">("");
+  let startText = $state("0:00.0");
+  let endText = $state("0:00.0");
+
   let timer: ReturnType<typeof setInterval> | undefined;
   let destroyed = false;
+
+  const span = $derived(Math.max(0, rangeEnd - rangeStart));
+  const canDownload = $derived(ready && duration > 0 && span >= MIN_RANGE);
+
+  const clamp = (value: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, value));
+  const snap = (seconds: number) => Math.round(seconds * 10) / 10;
+  const percent = (seconds: number) => (duration > 0 ? clamp((seconds / duration) * 100, 0, 100) : 0);
+
+  function setStart(value: number) {
+    if (duration <= 0) return;
+    rangeStart = clamp(snap(value), 0, Math.max(0, rangeEnd - MIN_RANGE));
+  }
+
+  function setEnd(value: number) {
+    if (duration <= 0) return;
+    rangeEnd = clamp(snap(value), Math.min(rangeStart + MIN_RANGE, duration), duration);
+  }
+
+  function resetRange(total = duration) {
+    rangeStart = 0;
+    rangeEnd = total;
+  }
+
+  function parseClock(text: string): number | null {
+    const trimmed = text.trim().replace(",", ".");
+    if (!trimmed) return null;
+    const parts = trimmed.split(":");
+    if (parts.length > 3) return null;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const ok = i === parts.length - 1 ? /^\d+(?:\.\d+)?$/.test(part) : /^\d+$/.test(part);
+      if (!ok) return null;
+    }
+    return parts.reduce((sum, part) => sum * 60 + Number(part), 0);
+  }
+
+  function commit(which: "start" | "end") {
+    const value = parseClock(which === "start" ? startText : endText);
+    if (value !== null) {
+      if (which === "start" && value <= rangeEnd - MIN_RANGE) setStart(value);
+      else if (which === "end" && value >= rangeStart + MIN_RANGE && value <= duration) setEnd(value);
+    }
+    editing = "";
+  }
+
+  function commitKey(event: KeyboardEvent) {
+    if (event.key === "Enter") (event.currentTarget as HTMLInputElement).blur();
+  }
+
+  function grab(event: PointerEvent, which: "start" | "end") {
+    event.preventDefault();
+    drag = which;
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  function slide(event: PointerEvent) {
+    const box = bar?.getBoundingClientRect();
+    if (!drag || !box || duration <= 0) return;
+    const seconds = clamp(((event.clientX - box.left) / box.width) * duration, 0, duration);
+    if (drag === "start") setStart(seconds);
+    else setEnd(seconds);
+  }
+
+  function drop(event: PointerEvent) {
+    if (!drag) return;
+    drag = "";
+    const handle = event.currentTarget as HTMLElement;
+    if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+  }
 
   function errorMessage(code: number): string {
     switch (code) {
@@ -63,8 +153,19 @@
       const cur = yt.getCurrentTime();
       const dur = yt.getDuration();
       if (Number.isFinite(cur)) time = cur;
-      if (Number.isFinite(dur) && dur > 0) duration = dur;
+      if (Number.isFinite(dur) && dur > 0) {
+        if (duration === 0 || rangeEnd === 0 || rangeEnd > dur) {
+          duration = dur;
+          resetRange(dur);
+        } else {
+          duration = dur;
+        }
+      }
       muted = yt.isMuted();
+      if (rangeListening && time >= rangeEnd) {
+        rangeListening = false;
+        yt.pauseVideo();
+      }
     } catch {
       // Ignore transient reads while the iframe reloads.
     }
@@ -75,6 +176,10 @@
     ready = false;
     playerError = "";
     rateNotice = "";
+    rangeListening = false;
+    duration = 0;
+    rangeStart = 0;
+    rangeEnd = 0;
     refreshMeta(id);
 
     try {
@@ -105,15 +210,18 @@
             if (destroyed) return;
             ready = true;
             loading = false;
-            duration = event.target.getDuration() || 0;
+            const dur = event.target.getDuration() || 0;
+            duration = dur;
+            if (dur > 0) resetRange(dur);
             muted = event.target.isMuted();
             if (rate !== 1) applyRate(rate);
             clearInterval(timer);
-            timer = setInterval(syncTick, 200);
+            timer = setInterval(syncTick, 150);
           },
           onStateChange: (event) => {
             if (destroyed) return;
             playing = event.data === YT.PlayerState.PLAYING;
+            if (!playing) rangeListening = false;
             if (event.data === YT.PlayerState.PLAYING || event.data === YT.PlayerState.PAUSED) {
               loading = false;
               syncTick();
@@ -127,6 +235,7 @@
             if (destroyed) return;
             loading = false;
             playing = false;
+            rangeListening = false;
             playerError = errorMessage(event.data);
           },
         },
@@ -151,6 +260,16 @@
       } catch {}
       yt = null;
     };
+  });
+
+  $effect(() => {
+    const value = rangeStart;
+    if (editing !== "start") startText = clock(value);
+  });
+
+  $effect(() => {
+    const value = rangeEnd;
+    if (editing !== "end") endText = clock(value);
   });
 
   function applyRate(next: number) {
@@ -181,15 +300,25 @@
 
   function togglePlay() {
     if (!yt || !ready) return;
+    rangeListening = false;
     if (playing) yt.pauseVideo();
     else yt.playVideo();
   }
 
   function seek(seconds: number) {
     if (!yt || !ready) return;
+    rangeListening = false;
     const clamped = Math.max(0, Math.min(duration || seconds, seconds));
     time = clamped;
     yt.seekTo(clamped, true);
+  }
+
+  function listenRange() {
+    if (!yt || !canDownload) return;
+    rangeListening = true;
+    time = rangeStart;
+    yt.seekTo(rangeStart, true);
+    yt.playVideo();
   }
 
   function toggleMute() {
@@ -201,6 +330,24 @@
       yt.mute();
       muted = true;
     }
+  }
+
+  async function downloadClip() {
+    if (!canDownload) return;
+    yt?.pauseVideo();
+    const path = await run(t("Downloading selected YouTube range", "Seçilen YouTube aralığı indiriliyor"), () =>
+      Service.DownloadYouTubeRange(videoId, meta?.title ?? "", rangeStart, rangeEnd, audioOnly),
+    );
+    if (path) notify(`${t("Saved", "Kaydedildi")}: ${path}`);
+  }
+
+  async function importClip() {
+    if (!canDownload) return;
+    yt?.pauseVideo();
+    const project = await run(t("Downloading and importing YouTube range", "YouTube aralığı indirilip aktarılıyor"), () =>
+      Service.ImportYouTubeRange(videoId, meta?.title ?? "", rangeStart, rangeEnd, audioOnly),
+    );
+    if (project) onopenproject(asProject(project));
   }
 
   function loadAnother(event: SubmitEvent) {
@@ -215,8 +362,11 @@
     if (yt && ready) {
       playerError = "";
       rateNotice = "";
+      rangeListening = false;
       time = 0;
       duration = 0;
+      rangeStart = 0;
+      rangeEnd = 0;
       loading = true;
       refreshMeta(id);
       yt.loadVideoById(id);
@@ -233,6 +383,8 @@
     else if (event.code === "ArrowLeft") seek(time - 5);
     else if (event.code === "ArrowRight") seek(time + 5);
     else if (event.code === "KeyM") toggleMute();
+    else if (event.code === "KeyI") setStart(time);
+    else if (event.code === "KeyO") setEnd(time);
     else if (event.shiftKey && event.code === "Comma") stepRate(-1);
     else if (event.shiftKey && event.code === "Period") stepRate(1);
     else return;
@@ -319,10 +471,101 @@
       <p class="notice dim row"><Icon name="warning-circle" size={14} />{rateNotice}</p>
     {/if}
 
+    <section class="clip-card">
+      <div class="row clip-head">
+        <strong>{t("Download selected range", "Seçilen aralığı indir")}</strong>
+        <span class="dim num span">{t(`Selected: ${clock(span)}`, `Seçili: ${clock(span)}`)}</span>
+        <button type="button" class="quiet mini" disabled={!canDownload} onclick={listenRange}>
+          <Icon name="headphones" size={14} />{t("Listen to range", "Aralığı dinle")}
+        </button>
+        <button type="button" class="quiet mini" disabled={!duration} onclick={() => resetRange()}>{t("All", "Tümü")}</button>
+      </div>
+
+      <div class="bar" bind:this={bar}>
+        <div class="track"></div>
+        <div class="picked" style:left="{percent(rangeStart)}%" style:width="{percent(span)}%"></div>
+        <div class="head" style:left="{percent(time)}%"></div>
+        <button
+          type="button"
+          class="handle"
+          style:left="{percent(rangeStart)}%"
+          disabled={!duration}
+          aria-label={t("Start", "Başlangıç")}
+          onpointerdown={(e) => grab(e, "start")}
+          onpointermove={slide}
+          onpointerup={drop}
+          onpointercancel={drop}
+        ></button>
+        <button
+          type="button"
+          class="handle"
+          style:left="{percent(rangeEnd)}%"
+          disabled={!duration}
+          aria-label={t("End", "Bitiş")}
+          onpointerdown={(e) => grab(e, "end")}
+          onpointermove={slide}
+          onpointerup={drop}
+          onpointercancel={drop}
+        ></button>
+      </div>
+
+      <div class="row fields">
+        <label for="yt-start">{t("Start", "Başlangıç")}</label>
+        <input
+          id="yt-start"
+          class="field num"
+          type="text"
+          inputmode="decimal"
+          spellcheck="false"
+          disabled={!duration}
+          bind:value={startText}
+          onfocus={() => (editing = "start")}
+          oninput={() => (editing = "start")}
+          onblur={() => commit("start")}
+          onkeydown={commitKey}
+        />
+        <button type="button" class="quiet mini" disabled={!duration || time >= rangeEnd - MIN_RANGE} onclick={() => setStart(time)} title={t("Shortcut: I", "Kısayol: I")}>
+          {t("= playhead", "= imleç")}
+        </button>
+
+        <label for="yt-end">{t("End", "Bitiş")}</label>
+        <input
+          id="yt-end"
+          class="field num"
+          type="text"
+          inputmode="decimal"
+          spellcheck="false"
+          disabled={!duration}
+          bind:value={endText}
+          onfocus={() => (editing = "end")}
+          oninput={() => (editing = "end")}
+          onblur={() => commit("end")}
+          onkeydown={commitKey}
+        />
+        <button type="button" class="quiet mini" disabled={!duration || time <= rangeStart + MIN_RANGE} onclick={() => setEnd(time)} title={t("Shortcut: O", "Kısayol: O")}>
+          {t("= playhead", "= imleç")}
+        </button>
+      </div>
+
+      <div class="row actions">
+        <label class="row check">
+          <input type="checkbox" bind:checked={audioOnly} />
+          <span>{t("Audio only (.wav)", "Sadece ses (.wav)")}</span>
+        </label>
+        <span class="grow"></span>
+        <button type="button" disabled={!canDownload} onclick={downloadClip}>
+          <Icon name="export" size={14} />{t("Download clip", "Kesiti indir")}
+        </button>
+        <button type="button" class="primary" disabled={!canDownload} onclick={importClip}>
+          <Icon name="waveform" size={14} />{t("Open in studio", "Stüdyoda aç")}
+        </button>
+      </div>
+    </section>
+
     <p class="dim hint">
       {t(
-        "Streams directly via YouTube's official IFrame Player API (no download and no API key required).",
-        "YouTube'un resmi IFrame Player API'si üzerinden doğrudan oynatılır (indirme ve API anahtarı gerekmez).",
+        "Streams via YouTube's official IFrame Player API (no API key). Range download uses yt-dlp + ffmpeg locally.",
+        "YouTube'un resmi IFrame Player API'si üzerinden oynatılır (API anahtarı gerekmez). Aralık indirme yerelde yt-dlp + ffmpeg kullanır.",
       )}
     </p>
   </div>
@@ -361,4 +604,38 @@
   .notice { font-size: 12px; }
   .notice.error { color: var(--rec); }
   .hint { font-size: 12px; }
+
+  .clip-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    background: var(--panel);
+  }
+  .clip-head { gap: 8px; flex-wrap: wrap; }
+  .span { margin-right: auto; font-size: 12px; }
+  .bar { position: relative; height: 26px; }
+  .track { position: absolute; left: 0; right: 0; top: 9px; height: 8px; border-radius: 4px; background: var(--booth); border: 1px solid var(--edge); }
+  .picked { position: absolute; top: 9px; height: 8px; border-radius: 4px; background: rgba(245, 185, 66, 0.45); border-left: 2px solid var(--lamp); border-right: 2px solid var(--lamp); pointer-events: none; }
+  .head { position: absolute; top: 4px; bottom: 4px; width: 2px; background: var(--film); pointer-events: none; }
+  .handle {
+    position: absolute;
+    top: 50%;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 2px solid var(--booth);
+    border-radius: 50%;
+    background: var(--lamp);
+    transform: translate(-50%, -50%);
+    cursor: ew-resize;
+  }
+  .fields { flex-wrap: wrap; gap: 8px; }
+  .fields label { font-size: 12px; color: var(--dim); }
+  .field { width: 88px; height: 28px; text-align: center; font: 600 13px var(--narrow); }
+  .mini { height: 26px; padding: 0 8px; font-size: 12px; }
+  .actions { flex-wrap: wrap; gap: 8px; }
+  .check { gap: 6px; cursor: pointer; font-size: 13px; }
 </style>

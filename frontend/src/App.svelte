@@ -363,7 +363,18 @@
   {/if}
 
   {#if !app.project && youtubeId}
-    <YouTubeWatch initialId={youtubeId} onclose={() => (youtubeId = "")} />
+    <YouTubeWatch
+      initialId={youtubeId}
+      onclose={() => (youtubeId = "")}
+      onopenproject={(project) => {
+        youtubeId = "";
+        app.moving = "";
+        reanalyzing = false;
+        repicking = false;
+        range = null;
+        app.project = project;
+      }}
+    />
   {:else if !app.project}
     <Home onimport={openPath} onyoutube={(id) => (youtubeId = id)} />
   {:else if picking}
@@ -374,6 +385,12 @@
       onpick={(start, end) => {
         range = { start, end };
         repicking = false;
+      }}
+      ondownload={async (start, end) => {
+        const path = await run(t("Downloading selected range", "Seçili aralık indiriliyor"), () =>
+          Service.ExportSourceRange(app.project!.id, start, end),
+        );
+        if (path) notify(`${t("Saved", "Kaydedildi")}: ${path}`);
       }}
       oncancel={reanalyzing || app.project.analyzed ? () => (repicking = false) : close}
     />
