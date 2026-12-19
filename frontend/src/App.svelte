@@ -368,6 +368,12 @@
         range = { start, end };
         repicking = false;
       }}
+      ondownload={async (start, end) => {
+        const path = await run(t("Downloading selected range", "Seçili aralık indiriliyor"), () =>
+          Service.ExportSourceRange(app.project!.id, start, end),
+        );
+        if (path) notify(`${t("Saved", "Kaydedildi")}: ${path}`);
+      }}
       oncancel={reanalyzing || app.project.analyzed ? () => (repicking = false) : close}
     />
   {:else if !inStudio}

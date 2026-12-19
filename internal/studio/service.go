@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1589,6 +1590,98 @@ func (s *Service) ExportDub(id string, keepOriginal bool) (string, error) {
 		return "", err
 	}
 	return out, s.exportDub(id, keepOriginal, out)
+}
+
+func rangeFileTag(start, end float64) string {
+	clockTag := func(sec float64) string {
+		total := int(math.Round(sec))
+		return fmt.Sprintf("%02d-%02d", total/60, total%60)
+	}
+	return fmt.Sprintf(" %s_%s", clockTag(start), clockTag(end))
+}
+
+func (s *Service) exportSourceRange(id string, start, end float64, out string) error {
+	p, err := s.store.load(id)
+	if err != nil {
+		return err
+	}
+	total := p.SourceDuration
+	if total <= 0 {
+		total = p.Duration
+	}
+	from := clamp(start, 0, total)
+	to := clamp(end, 0, total)
+	if to <= 0 {
+		to = total
+	}
+	if to-from < 0.1 {
+		return errors.New(msg("selected range must be at least 0.1 s", "seçilen aralık en az 0,1 sn olmalı"))
+	}
+	dir, err := s.store.dir(id)
+	if err != nil {
+		return err
+	}
+	videoName := p.Preview
+	if videoName == "" {
+		videoName = p.Video
+	}
+	audioPath := filepath.Join(dir, fullAudio)
+	if _, err := os.Stat(audioPath); err != nil {
+		audioPath = filepath.Join(dir, "audio.wav")
+	}
+	ext := strings.ToLower(filepath.Ext(out))
+	switch ext {
+	case ".mp4", ".mov", ".m4v":
+		if videoName != "" {
+			return trimVideo(filepath.Join(dir, videoName), out, from, to)
+		}
+		return ffmpeg("-ss", num(from), "-i", audioPath, "-t", num(to-from), "-c:a", "aac", "-b:a", "192k", out)
+	case ".wav":
+		return trimAudio(audioPath, out, from, to)
+	default:
+		return ffmpeg("-ss", num(from), "-i", audioPath, "-t", num(to-from), out)
+	}
+}
+
+// ExportSourceRange asks where to save and exports the selected range of the
+// imported source media before or without running analysis.
+func (s *Service) ExportSourceRange(id string, start, end float64) (string, error) {
+	p, err := s.store.load(id)
+	if err != nil {
+		return "", err
+	}
+	total := p.SourceDuration
+	if total <= 0 {
+		total = p.Duration
+	}
+	from := clamp(start, 0, total)
+	to := clamp(end, 0, total)
+	if to <= 0 {
+		to = total
+	}
+	if to-from < 0.1 {
+		return "", errors.New(msg("selected range must be at least 0.1 s", "seçilen aralık en az 0,1 sn olmalı"))
+	}
+	ext := ".wav"
+	filterLabel := msg("Audio (*.wav)", "Ses (*.wav)")
+	filterPattern := "*.wav"
+	if p.Preview != "" || p.Video != "" {
+		ext = ".mp4"
+		filterLabel = msg("Video (*.mp4)", "Video (*.mp4)")
+		filterPattern = "*.mp4"
+	}
+	name := p.Name + rangeFileTag(from, to) + ext
+	out, err := application.Get().Dialog.SaveFile().
+		SetFilename(unsafeName.Replace(name)).
+		AddFilter(filterLabel, filterPattern).
+		PromptForSingleSelection()
+	if err != nil || out == "" {
+		return "", err
+	}
+	if filepath.Ext(out) == "" {
+		out += ext
+	}
+	return out, s.exportSourceRange(id, from, to, out)
 }
 
 // ExportAssets asks for a folder and writes the voice of each chosen character
