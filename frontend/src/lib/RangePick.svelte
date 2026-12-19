@@ -2,9 +2,11 @@
   // Picks the part of a fresh import that the analysis should cover.
   import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
+  import PlaybackSpeed from "./PlaybackSpeed.svelte";
   import Waveform from "./Waveform.svelte";
   import { clock } from "./app.svelte";
   import { t } from "./i18n.svelte";
+  import { PLAYBACK_RATES } from "./player.svelte";
 
   let {
     src,
@@ -33,6 +35,7 @@
 
   let time = $state(0);
   let playing = $state(false);
+  let rate = $state(1);
   let listening = $state(false); // "Aralığı dinlet" plays up to `end`, then stops
   let drag = $state<"" | "start" | "end">("");
 
@@ -78,9 +81,22 @@
     end = clamp(snap(value), Math.min(start + MIN, total), total);
   }
 
+  function setRate(next: number) {
+    rate = next;
+    if (el) el.playbackRate = next;
+  }
+
+  function stepRate(delta: -1 | 1) {
+    const current = PLAYBACK_RATES.findIndex((r) => r >= rate);
+    const index = current === -1 ? PLAYBACK_RATES.length - 1 : current;
+    const next = PLAYBACK_RATES[Math.min(PLAYBACK_RATES.length - 1, Math.max(0, index + delta))];
+    if (next !== undefined) setRate(next);
+  }
+
   function play() {
     const video = el;
     if (!video) return;
+    video.playbackRate = rate;
     void video.play().catch(() => (playing = false));
   }
 
@@ -91,6 +107,7 @@
   }
 
   function started() {
+    if (el) el.playbackRate = rate;
     playing = true;
   }
 
@@ -208,6 +225,8 @@
     if (event.code === "Space") toggle();
     else if (event.code === "KeyI") setStart(time);
     else if (event.code === "KeyO") setEnd(time);
+    else if (event.shiftKey && event.code === "Comma") stepRate(-1);
+    else if (event.shiftKey && event.code === "Period") stepRate(1);
     else return;
     event.preventDefault();
   }
@@ -274,6 +293,7 @@
       </button>
       <button class="quiet" onclick={selectAll} disabled={!ready}>{t("Select all", "Tümünü seç")}</button>
       <span class="num readout">{clock(time)} / {clock(total)}</span>
+      <PlaybackSpeed value={rate} onchange={setRate} />
     </div>
 
     <div class="bar" bind:this={bar}>

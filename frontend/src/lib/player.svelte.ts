@@ -2,6 +2,8 @@ import { Service, app, errorText, media, notify } from "./app.svelte";
 
 export type Monitor = "original" | "background" | "dub";
 
+export const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 4] as const;
+
 /**
  * The picture is the clock. In "background" and "dub" modes it is muted and a
  * second audio element follows it.
@@ -9,6 +11,7 @@ export type Monitor = "original" | "background" | "dub";
 class Player {
   time = $state(0);
   playing = $state(false);
+  rate = $state(1);
   monitor = $state<Monitor>("original");
   keepOriginal = $state(true);
   // The single file player: takes, character samples, original lines.
@@ -57,6 +60,7 @@ class Player {
 
   constructor() {
     this.clip.onplay = () => {
+      this.clip.playbackRate = this.rate;
       this.clipPlaying = true;
       this.follow();
       this.clipTick();
@@ -70,6 +74,7 @@ class Player {
       if (this.following) this.syncPicture(true);
     };
     this.side.onloadedmetadata = () => {
+      this.side.playbackRate = this.rate;
       if (this.video && this.monitor !== "original" && !this.solo) {
         this.syncSide(true);
       }
@@ -92,6 +97,7 @@ class Player {
     this.stopMonitorSound();
     this.following = true;
     video.muted = true;
+    video.playbackRate = this.rate;
     this.syncPicture(true);
     video.play().catch(() => {});
   }
@@ -110,16 +116,18 @@ class Player {
     const video = this.video;
     if (!video || this.clipAt === null) return;
     const want = Math.max(0, this.clipAt + this.clip.currentTime);
-    if (force || (!video.seeking && Math.abs(video.currentTime - want) > 0.15)) video.currentTime = want;
+    if (force || (!video.seeking && Math.abs(video.currentTime - want) > 0.15 * Math.max(1, this.rate))) video.currentTime = want;
     this.time = video.currentTime;
   }
 
   attach(video: HTMLMediaElement) {
     this.video = video;
     this.time = 0;
+    video.playbackRate = this.rate;
     video.onplay = () => {
       if (this.following) return; // the clip is the clock
       this.clip.pause();
+      video.playbackRate = this.rate;
       this.playing = true;
       this.audio?.resume();
       if (!this.solo && !this.monitorBuffer) this.syncSide(true);
@@ -275,7 +283,7 @@ class Player {
     const clock = ctx.currentTime;
     for (const line of this.soloLines) {
       if (line.end <= now) continue;
-      if (line.start > now + 4) break;
+      if (line.start > now + Math.max(4, 4 * this.rate)) break;
       if (this.voices.has(line.id)) continue;
       const buffer = this.ready.get(line.id);
       if (!buffer) continue;
@@ -283,11 +291,12 @@ class Player {
       if (offset >= buffer.duration) continue;
       const source = ctx.createBufferSource();
       source.buffer = buffer;
+      source.playbackRate.value = this.rate;
       source.connect(ctx.destination);
       source.onended = () => {
         if (this.voices.get(line.id) === source) this.voices.delete(line.id);
       };
-      source.start(clock + Math.max(0, line.start - now), offset);
+      source.start(clock + Math.max(0, line.start - now) / this.rate, offset);
       this.voices.set(line.id, source);
     }
   }
@@ -375,6 +384,7 @@ class Player {
     if (offset >= this.monitorBuffer.duration) return;
     const source = ctx.createBufferSource();
     source.buffer = this.monitorBuffer;
+    source.playbackRate.value = this.rate;
     source.connect(this.monitorGain!);
     source.onended = () => {
       if (this.monitorSource === source) this.monitorSource = null;
@@ -407,8 +417,8 @@ class Player {
         if (!this.monitorSource) {
           this.startMonitorSound();
         } else if (this.audio) {
-          const expected = this.monitorStartVideo + (this.audio.currentTime - this.monitorStartCtx);
-          if (Math.abs(video.currentTime - expected) > 0.15) this.startMonitorSound();
+          const expected = this.monitorStartVideo + (this.audio.currentTime - this.monitorStartCtx) * this.rate;
+          if (Math.abs(video.currentTime - expected) > 0.15 * Math.max(1, this.rate)) this.startMonitorSound();
         }
       }
       return;
@@ -416,10 +426,11 @@ class Player {
     // Fallback HTMLAudioElement path for very long (>15 min) files: never
     // oscillate playbackRate, only re-seek on large drift.
     const side = this.side;
+    if (side.playbackRate !== this.rate) side.playbackRate = this.rate;
     if (force) {
       side.currentTime = video.currentTime;
     } else if (!video.seeking && !side.seeking && side.readyState >= 3) {
-      if (Math.abs(side.currentTime - video.currentTime) > 0.35) {
+      if (Math.abs(side.currentTime - video.currentTime) > 0.35 * Math.max(1, this.rate)) {
         side.currentTime = video.currentTime;
       }
     }
@@ -545,10 +556,38 @@ class Player {
     this.video?.pause();
   }
 
+  setRate(next: number) {
+    if (!Number.isFinite(next) || next <= 0) return;
+    const rate = Math.min(4, Math.max(0.25, next));
+    this.rate = rate;
+    if (this.video) this.video.playbackRate = rate;
+    this.side.playbackRate = rate;
+    this.clip.playbackRate = rate;
+    if (this.solo) {
+      if (this.video && !this.video.paused && !this.video.seeking) {
+        this.silence();
+        this.voice();
+      }
+    } else if (this.monitorSource) {
+      this.startMonitorSound();
+    }
+  }
+
+  stepRate(delta: -1 | 1) {
+    const current = PLAYBACK_RATES.findIndex((r) => r >= this.rate);
+    const index = current === -1 ? PLAYBACK_RATES.length - 1 : current;
+    const next = PLAYBACK_RATES[Math.min(PLAYBACK_RATES.length - 1, Math.max(0, index + delta))];
+    if (next !== undefined) this.setRate(next);
+  }
+
   private load(url: string, at: number | null) {
     this.clipAt = at;
-    if (this.clipUrl === url) return;
+    if (this.clipUrl === url) {
+      this.clip.playbackRate = this.rate;
+      return;
+    }
     this.clip.src = url;
+    this.clip.playbackRate = this.rate;
     this.clipUrl = url;
     this.clipTime = 0;
   }

@@ -4,13 +4,27 @@
   import Icon from "./Icon.svelte";
   import { Service, app, asProject, clock, errorText, exportProject, notify, run } from "./app.svelte";
   import { plural, t } from "./i18n.svelte";
+  import { extractYouTubeId } from "./youtube";
 
-  let { onimport }: { onimport: (path: string) => void } = $props();
+  let { onimport, onyoutube }: { onimport: (path: string) => void; onyoutube: (videoId: string) => void } = $props();
 
   let projects = $state<Summary[]>([]);
   let deleting = $state("");
   let renaming = $state("");
   let renameDraft = $state("");
+  let ytUrl = $state("");
+  let ytError = $state("");
+
+  function watchYouTube(event: SubmitEvent) {
+    event.preventDefault();
+    const id = extractYouTubeId(ytUrl);
+    if (!id) {
+      ytError = t("Enter a valid YouTube link or 11-character video ID.", "Geçerli bir YouTube bağlantısı veya 11 karakterli video kimliği girin.");
+      return;
+    }
+    ytError = "";
+    onyoutube(id);
+  }
 
   async function load() {
     try {
@@ -80,6 +94,29 @@
         "ya da seçmek için tıklayın: mp4, mov, mkv, wav, mp3, zip (dışa aktarılmış proje)",
       )}</span>
     </button>
+
+    <form class="yt-card" onsubmit={watchYouTube}>
+      <div class="row">
+        <Icon name="play-fill" size={16} />
+        <strong>{t("Watch from YouTube without downloading", "YouTube'dan indirmeden izle")}</strong>
+        <span class="dim yt-note">{t("No API key needed", "API anahtarı gerekmez")}</span>
+      </div>
+      <div class="row">
+        <input
+          class="grow"
+          type="text"
+          bind:value={ytUrl}
+          oninput={() => (ytError = "")}
+          placeholder={t("Paste a YouTube link or video ID…", "YouTube bağlantısı veya video kimliği yapıştırın…")}
+          aria-label={t("YouTube URL", "YouTube bağlantısı")}
+          spellcheck="false"
+        />
+        <button type="submit" class="primary" disabled={!ytUrl.trim()}>{t("Watch", "İzle")}</button>
+      </div>
+      {#if ytError}
+        <p class="yt-err row"><Icon name="warning-circle" size={14} />{ytError}</p>
+      {/if}
+    </form>
 
     {#if projects.length}
       <h2>{t("Projects", "Projeler")}</h2>
@@ -154,6 +191,17 @@
   }
   .drop strong { font-size: 17px; }
   .drop:hover, .drop:global(.file-drop-target-active) { border-color: var(--lamp) !important; color: var(--lamp); }
+  .yt-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    background: var(--panel);
+  }
+  .yt-note { margin-left: auto; font-size: 12px; }
+  .yt-err { font-size: 12px; color: var(--rec); }
   ul { margin: 0; padding: 0; list-style: none; }
   li { border-bottom: 1px solid var(--edge); padding: 4px 0; }
   .open { height: 44px; justify-content: flex-start; text-align: left; }

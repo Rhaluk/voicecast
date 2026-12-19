@@ -9,6 +9,7 @@
   import Settings from "./lib/Settings.svelte";
   import Setup from "./lib/Setup.svelte";
   import Studio from "./lib/Studio.svelte";
+  import YouTubeWatch from "./lib/YouTubeWatch.svelte";
   import CharacterExport from "./lib/CharacterExport.svelte";
   import DubExport from "./lib/DubExport.svelte";
   import MoveLines from "./lib/MoveLines.svelte";
@@ -24,6 +25,7 @@
   let editingTitle = $state(false);
   let titleDraft = $state("");
   let overlapShown = $state(false);
+  let youtubeId = $state("");
 
   const mb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   const hasUpdate = $derived(
@@ -224,7 +226,7 @@
     });
     // Dropped files are only accepted on the start screen.
     const offDrop = Events.On("file-dropped", (event: any) => {
-      if (!app.project) openPath(event.data);
+      if (!app.project && !youtubeId) openPath(event.data);
     });
     return () => {
       offUpdate();
@@ -281,6 +283,9 @@
       {#if inStudio && partLabel}
         <span class="dim num range" title={t("Analyzed range", "Analiz edilen aralık")}>{partLabel}</span>
       {/if}
+    {:else if youtubeId}
+      <button class="quiet" onclick={() => (youtubeId = "")}><Icon name="caret-left" />{t("Projects", "Projeler")}</button>
+      <span class="title brand"><Icon name="play-fill" size={16} />YouTube</span>
     {:else}
       <span class="title brand"><Icon name="user-sound" size={20} />VoiceCast</span>
     {/if}
@@ -357,8 +362,10 @@
     </div>
   {/if}
 
-  {#if !app.project}
-    <Home onimport={openPath} />
+  {#if !app.project && youtubeId}
+    <YouTubeWatch initialId={youtubeId} onclose={() => (youtubeId = "")} />
+  {:else if !app.project}
+    <Home onimport={openPath} onyoutube={(id) => (youtubeId = id)} />
   {:else if picking}
     <RangePick
       src={media(app.project.preview || app.project.video || (app.project.analyzed ? "audio.wav" : "source.wav"))}
