@@ -20,7 +20,7 @@ import (
 )
 
 // Version is the running application version (overridable at build time via -ldflags).
-var Version = "0.2.0"
+var Version = "0.3.0"
 
 const defaultReleaseAPI = "https://api.github.com/repos/Rhaluk/voicecast/releases/latest"
 
